@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AISettings } from "./components/AISettings";
 import { AudioPlayer } from "./components/AudioPlayer";
+import { CommandCenter } from "./components/CommandCenter";
 import { LibrarySelector } from "./components/LibrarySelector";
 import { PlaylistBuilder } from "./components/PlaylistBuilder";
 import { PlaylistPreview } from "./components/PlaylistPreview";
@@ -7,6 +9,9 @@ import { SavedPlaylists } from "./components/SavedPlaylists";
 import { TrackTable } from "./components/TrackTable";
 import type {
   CurrentTrack,
+  LLMDecisionPreview,
+  LLMProviderName,
+  LLMStatus,
   PlaylistDetail,
   PlaylistPreview as PlaylistPreviewData,
   SavedPlaylistSummary,
@@ -40,6 +45,23 @@ export function App() {
   const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
   const previewRequestSeq = useRef<number>(0);
+
+  // Stage 2: AI Command Center & Settings state
+  const [llmStatus, setLlmStatus] = useState<LLMStatus | null>(null);
+  const [aiProvider, setAiProvider] = useState<LLMProviderName>("groq");
+  const [aiModel, setAiModel] = useState<string>("");
+  const [aiConnectionStatus, setAiConnectionStatus] = useState<
+    "untested" | "testing" | "connected" | "error"
+  >("untested");
+  const [aiTesting, setAiTesting] = useState<boolean>(false);
+  const [aiTestMessage, setAiTestMessage] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [aiCommand, setAiCommand] = useState<string>("");
+  const [aiSubmitting, setAiSubmitting] = useState<boolean>(false);
+  const [aiDecision, setAiDecision] = useState<LLMDecisionPreview | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const invalidatePreview = useCallback(
     (reason?: string) => {
@@ -103,7 +125,18 @@ export function App() {
   };
 
   useEffect(() => {
-    if (backendReady && rootPath) {
+    if (!backendReady) return;
+    void window.musictrail
+      .getLlmStatus()
+      .then((status) => {
+        setLlmStatus(status);
+        setAiProvider(status.active_provider);
+        setAiModel(status.active_model);
+      })
+      .catch(() => {
+        // Non-fatal if LLM status check fails
+      });
+    if (rootPath) {
       void loadLibraryData(rootPath).catch(() => {
         // Library might need initial scan or re-authorization
       });
@@ -291,7 +324,68 @@ export function App() {
     }
   };
 
+  const handleProviderChange = (nextProvider: LLMProviderName) => {
+    setAiProvider(nextProvider);
+    setAiModel(llmStatus?.providers[nextProvider]?.default_model ?? "");
+    setAiConnectionStatus("untested");
+    setAiTestMessage(null);
+    setAiError(null);
+  };
+
+  const handleTestAiConnection = async () => {
+    setAiTesting(true);
+    setAiConnectionStatus("testing");
+    setAiTestMessage(null);
+    try {
+      const res = await window.musictrail.testLlmConnection({
+        provider: aiProvider,
+        model: aiModel || undefined,
+      });
+      setAiConnectionStatus("connected");
+      setAiTestMessage({
+        kind: "success",
+        text: `Connected to ${res.provider.toUpperCase()} (${res.model}).`,
+      });
+    } catch (err) {
+      setAiConnectionStatus("error");
+      setAiTestMessage({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Connection test failed.",
+      });
+    } finally {
+      setAiTesting(false);
+    }
+  };
+
+  const handleSubmitAiCommand = async () => {
+    if (!aiCommand.trim()) return;
+    setAiSubmitting(true);
+    setAiError(null);
+    setAiDecision(null);
+    try {
+      const decision = await window.musictrail.submitLlmCommand({
+        command: aiCommand,
+        rootPath: rootPath || undefined,
+        provider: aiProvider,
+        model: aiModel || undefined,
+      });
+      setAiDecision(decision);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Command analysis failed.");
+    } finally {
+      setAiSubmitting(false);
+    }
+  };
+
+  const handleClearAiCommand = () => {
+    setAiCommand("");
+    setAiDecision(null);
+    setAiError(null);
+  };
+
   const selectedCount = useMemo(() => selectedIds.size, [selectedIds]);
+  const activeKeyConfigured =
+    llmStatus?.providers[aiProvider]?.key_configured ?? false;
 
   return (
     <div className="app-shell">
@@ -303,6 +397,23 @@ export function App() {
         onPickFolder={() => void handlePickFolder()}
         onRescan={() => void handleScan()}
       />
+
+      <div style={{ padding: "12px 20px 0" }}>
+        <CommandCenter
+          backendReady={backendReady}
+          activeProvider={aiProvider}
+          activeModel={aiModel}
+          keyConfigured={activeKeyConfigured}
+          connectionStatus={aiConnectionStatus}
+          command={aiCommand}
+          submitting={aiSubmitting}
+          decision={aiDecision}
+          error={aiError}
+          onCommandChange={setAiCommand}
+          onSubmit={() => void handleSubmitAiCommand()}
+          onClear={handleClearAiCommand}
+        />
+      </div>
 
       <main className="main-grid">
         <TrackTable
@@ -354,6 +465,17 @@ export function App() {
             openedPlaylist={openedPlaylist}
             onOpenPlaylist={(name) => void handleOpenPlaylist(name)}
             onPlayEntry={(entry) => setCurrentTrack(entry)}
+          />
+
+          <AISettings
+            llmStatus={llmStatus}
+            provider={aiProvider}
+            model={aiModel}
+            testing={aiTesting}
+            testMessage={aiTestMessage}
+            onProviderChange={handleProviderChange}
+            onModelChange={setAiModel}
+            onTestConnection={() => void handleTestAiConnection()}
           />
         </aside>
       </main>

@@ -68,6 +68,36 @@ export interface CurrentTrack {
   artist: string;
 }
 
+export type LLMProviderName = "groq" | "nvidia";
+
+export interface LLMStatus {
+  active_provider: LLMProviderName;
+  active_model: string;
+  active_key_configured: boolean;
+  providers: {
+    groq: { key_configured: boolean; default_model: string };
+    nvidia: { key_configured: boolean; default_model: string };
+  };
+}
+
+export interface LLMDecisionPreview {
+  provider: LLMProviderName;
+  model: string;
+  user_intent: string;
+  selected_action: string;
+  parameters: Record<string, unknown>;
+  goal_description: string;
+  target_count: number | null;
+  explanation: string;
+  requires_human_approval: boolean;
+  action_status:
+    | "ready_for_preview"
+    | "planned_not_implemented"
+    | "clarification_needed"
+    | "unsupported";
+  is_implemented: boolean;
+}
+
 export interface StatusMessage {
   kind: "success" | "warning" | "error";
   text: string;
@@ -119,6 +149,25 @@ export interface MusicTrailAPI {
     name: string;
   }) => Promise<PlaylistDetail>;
   getTrackAudioUrl: (trackId: string) => string;
+  getLlmStatus: (args?: {
+    provider?: string;
+    model?: string;
+  }) => Promise<LLMStatus>;
+  testLlmConnection: (args?: {
+    provider?: string;
+    model?: string;
+  }) => Promise<{
+    ok: boolean;
+    provider: LLMProviderName;
+    model: string;
+    sample_action: string;
+  }>;
+  submitLlmCommand: (args: {
+    command: string;
+    rootPath?: string;
+    provider?: string;
+    model?: string;
+  }) => Promise<LLMDecisionPreview>;
 }
 
 declare global {

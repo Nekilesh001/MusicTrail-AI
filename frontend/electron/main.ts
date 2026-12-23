@@ -427,6 +427,72 @@ function registerIpcHandlers(): void {
       return callBackend("GET", `/api/playlists/${encodedName}?${params.toString()}`);
     }
   );
+
+  ipcMain.handle(
+    "musictrail:getLlmStatus",
+    async (event, args: unknown) => {
+      validateSender(event);
+      const params = new URLSearchParams();
+      if (args && typeof args === "object") {
+        const { provider, model } = args as { provider?: unknown; model?: unknown };
+        if (typeof provider === "string" && provider.trim()) {
+          params.set("provider", provider.trim());
+        }
+        if (typeof model === "string" && model.trim()) {
+          params.set("model", model.trim());
+        }
+      }
+      const query = params.toString();
+      return callBackend("GET", `/api/llm/status${query ? `?${query}` : ""}`);
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:testLlmConnection",
+    async (event, args: unknown) => {
+      validateSender(event);
+      const body: { provider?: string; model?: string } = {};
+      if (args && typeof args === "object") {
+        const { provider, model } = args as { provider?: unknown; model?: unknown };
+        if (typeof provider === "string" && provider.trim()) {
+          body.provider = provider.trim();
+        }
+        if (typeof model === "string" && model.trim()) {
+          body.model = model.trim();
+        }
+      }
+      return callBackend("POST", "/api/llm/test-connection", body);
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:submitLlmCommand",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid command payload.");
+      }
+      const { command, rootPath, provider, model } = args as {
+        command?: unknown;
+        rootPath?: unknown;
+        provider?: unknown;
+        model?: unknown;
+      };
+      if (typeof command !== "string" || !command.trim()) {
+        throw new Error("Command cannot be empty.");
+      }
+      let authorizedRoot: string | undefined;
+      if (typeof rootPath === "string" && rootPath.trim()) {
+        authorizedRoot = requireAuthorizedRoot(rootPath);
+      }
+      return callBackend("POST", "/api/llm/command", {
+        command: command.trim(),
+        root_path: authorizedRoot,
+        provider: typeof provider === "string" && provider.trim() ? provider.trim() : undefined,
+        model: typeof model === "string" && model.trim() ? model.trim() : undefined,
+      });
+    }
+  );
 }
 
 function registerMediaProtocol(): void {

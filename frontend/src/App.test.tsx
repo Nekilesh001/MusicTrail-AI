@@ -89,6 +89,34 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
       valid_entries: 0,
     }),
     getTrackAudioUrl: vi.fn().mockImplementation((id: string) => `musictrail-media://track/${id}`),
+    getLlmStatus: vi.fn().mockResolvedValue({
+      active_provider: "groq",
+      active_model: "llama-3.3-70b-versatile",
+      active_key_configured: true,
+      providers: {
+        groq: { key_configured: true, default_model: "llama-3.3-70b-versatile" },
+        nvidia: { key_configured: false, default_model: "" },
+      },
+    }),
+    testLlmConnection: vi.fn().mockResolvedValue({
+      ok: true,
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      sample_action: "list_playlists",
+    }),
+    submitLlmCommand: vi.fn().mockResolvedValue({
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      user_intent: "Find five songs by A. R. Rahman",
+      selected_action: "search_local_tracks",
+      parameters: { artist: "A. R. Rahman" },
+      goal_description: "Search local tracks by A. R. Rahman",
+      target_count: 5,
+      explanation: "Searching local tracks for A. R. Rahman.",
+      requires_human_approval: false,
+      action_status: "ready_for_preview",
+      is_implemented: true,
+    }),
   };
 }
 
@@ -211,5 +239,69 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
 
     await waitFor(() => expect(api.rejectProposal).toHaveBeenCalledWith("prop_stale"));
     expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
+  });
+
+  it("submits AI command, shows loading state, renders structured preview, and clears", async () => {
+    const api = createMockApi(false);
+    let resolveCmd!: (val: Awaited<ReturnType<MusicTrailAPI["submitLlmCommand"]>>) => void;
+    api.submitLlmCommand = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCmd = resolve;
+        })
+    );
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    const input = screen.getByLabelText("AI Command Input");
+    fireEvent.change(input, { target: { value: "Find five songs by A. R. Rahman." } });
+    fireEvent.click(screen.getByText("Submit Command"));
+
+    expect(screen.getByText("Analyzing...")).toBeInTheDocument();
+
+    resolveCmd({
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      user_intent: "Find five songs by A. R. Rahman",
+      selected_action: "search_local_tracks",
+      parameters: { artist: "A. R. Rahman" },
+      goal_description: "Search local tracks by A. R. Rahman",
+      target_count: 5,
+      explanation: "Searching local library for A. R. Rahman.",
+      requires_human_approval: false,
+      action_status: "ready_for_preview",
+      is_implemented: true,
+    });
+
+    await waitFor(() => expect(screen.getByTestId("decision-preview")).toBeInTheDocument());
+    expect(screen.getByText(/Action Preview: search_local_tracks/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Clear"));
+    expect(screen.queryByTestId("decision-preview")).not.toBeInTheDocument();
+  });
+
+  it("displays error message when AI command fails and tests connection in settings", async () => {
+    const api = createMockApi(false);
+    api.submitLlmCommand = vi.fn().mockRejectedValue(new Error("GROQ API key is not configured."));
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Show my existing playlists." },
+    });
+    fireEvent.click(screen.getByText("Submit Command"));
+
+    await waitFor(() =>
+      expect(screen.getByText("GROQ API key is not configured.")).toBeInTheDocument()
+    );
+
+    fireEvent.click(screen.getByText("Test Connection"));
+    await waitFor(() =>
+      expect(screen.getByText(/Connected to GROQ/)).toBeInTheDocument()
+    );
   });
 });

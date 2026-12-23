@@ -118,4 +118,14 @@ contextBridge.exposeInMainWorld("musictrail", {
     ipcRenderer.invoke("musictrail:getPlaylistEntries", args),
   getTrackAudioUrl: (trackId: string): string =>
     `musictrail-media://track/${encodeURIComponent(trackId)}`,
+  getLlmStatus: (args?: { provider?: string; model?: string }) =>
+    ipcRenderer.invoke("musictrail:getLlmStatus", args ?? {}),
+  testLlmConnection: (args?: { provider?: string; model?: string }) =>
+    ipcRenderer.invoke("musictrail:testLlmConnection", args ?? {}),
+  submitLlmCommand: (args: {
+    command: string;
+    rootPath?: string;
+    provider?: string;
+    model?: string;
+  }) => ipcRenderer.invoke("musictrail:submitLlmCommand", args),
 });
