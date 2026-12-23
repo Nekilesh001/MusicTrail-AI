@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Stage 2 (LLM Providers):** Implemented `backend/app/llm/` (`base.py`, `groq_provider.py`, `nvidia_provider.py`, `provider_factory.py`, `schemas.py`, `prompts.py`) supporting Groq and NVIDIA OpenAI-compatible endpoints, Pydantic validation, timeouts, `Retry-After` rate-limit handling, and secret-free `.env` loading.
+- **Stage 2 (AI Command Center & Settings):** Added `CommandCenter.tsx`, `AISettings.tsx`, backend `/api/llm/status`, `/api/llm/test-connection`, `/api/llm/command` endpoints, and Electron preload IPC bindings.
+- **Stage 2 (Tests & Docs):** Added `backend/tests/test_stage2_llm.py`, `backend/tests/test_stage2_live_opt_in.py`, frontend Vitest cases in `App.test.tsx`, and `docs/LLM_INTEGRATION.md`.
+
+### Fixed
+- **Stage 1.1 Part A:** Fixed backend readiness emission race (`ReadySignalingServer` + Electron `/health` retry loop), added SHA-256 `existing_file_fingerprint` stale replacement checks + `create_playlist` operation-type enforcement, and added request sequence versioning in `App.tsx` to discard delayed stale previews.
+
+### Added (Earlier)
 - **Stage 1.1 (Overwrite Protection & Atomic Writes):** Added existing playlist conflict detection in previews and execution-time rechecks; implemented atomic M3U8 writes (`os.fsync` + `os.replace` with temp-file cleanup) so original playlists are preserved on failure.
 - **Stage 1.1 (Server-Side Proposal Validation):** Added `playlist_proposals` SQLite table with unique `proposal_id`, expiration, status lifecycle (`pending`, `rejected`, `expired`, `approved_consumed`), exact parameter matching, and track-on-disk revalidation.
 - **Stage 1.1 (Authorized Roots & FS Safety):** Restricted Electron IPC and backend endpoints to user-authorized library roots; added symlink/junction escape checks on `Playlists/` and target `.m3u8` files.

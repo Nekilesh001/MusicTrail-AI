@@ -4,7 +4,9 @@ MusicTrail AI is a Windows desktop application for local music library managemen
 
 ## Project Status
 
-Currently in **Stage 1: A real disk playlist without API keys**. See [STATUS.md](STATUS.md) for current progress and [MusicTrail-Build.md](MusicTrail-Build.md) for the full specification.
+## Project Status
+
+Currently in **Stage 2: LLM Provider Integration & AI Command Center**. See [STATUS.md](STATUS.md) for current progress and [MusicTrail-Build.md](MusicTrail-Build.md) for the full specification.
 
 ## Architecture Overview
 
@@ -52,16 +54,39 @@ Currently in **Stage 1: A real disk playlist without API keys**. See [STATUS.md]
    npm --prefix frontend run dev:desktop
    ```
 
+## Configuring LLM Credentials (Optional for Stage 2)
+
+1. Copy `.env.example` to `.env` in the repository root (`d:\MusicTrail-AI\.env`).
+2. Fill in **either** Groq or NVIDIA credentials:
+   ```dotenv
+   LLM_PROVIDER=groq
+   GROQ_API_KEY=your_groq_key_here
+   GROQ_MODEL=llama-3.3-70b-versatile
+   ```
+   Or for NVIDIA:
+   ```dotenv
+   LLM_PROVIDER=nvidia
+   NVIDIA_API_KEY=your_nvidia_key_here
+   NVIDIA_MODEL=nvidia/llama-3.1-70b-instruct
+   ```
+3. Never commit `.env` (it is ignored by `.gitignore`). Local scanning, playback, and manual playlists work without any API keys.
+
 ## Running Tests
 
-- **Backend unit & Stage 1 acceptance tests**:
+- **Backend unit, Stage 1/1.1, and mocked Stage 2 tests**:
   ```powershell
-  .\.venv\Scripts\python.exe -m pytest backend\tests -v
+  $env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m pytest backend\tests -v
   ```
-- **Frontend typecheck & build**:
+- **Opt-in live LLM test** (only after configuring `.env`):
   ```powershell
-  npm --prefix frontend run typecheck
-  npm --prefix frontend run build
+  $env:RUN_LIVE_LLM_TESTS="1"; $env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m pytest backend\tests\test_stage2_live_opt_in.py -v
+  ```
+- **Frontend component tests, typecheck & build**:
+  ```powershell
+  Set-Location frontend
+  npm test
+  npm run typecheck
+  npm run build
   ```
 
 ## Documentation
@@ -70,4 +95,5 @@ Currently in **Stage 1: A real disk playlist without API keys**. See [STATUS.md]
 - [STATUS.md](STATUS.md) — Stage-by-stage progress & test results
 - [CHANGELOG.md](CHANGELOG.md) — Versioned change history
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture & security model
-- [docs/TESTING.md](docs/TESTING.md) — Testing strategy & Stage 1 acceptance test guide
+- [docs/LLM_INTEGRATION.md](docs/LLM_INTEGRATION.md) — Stage 2 provider & structured decision guide
+- [docs/TESTING.md](docs/TESTING.md) — Testing strategy & test guide

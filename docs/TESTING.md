@@ -24,6 +24,12 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 ### Frontend Component Tests (`frontend/src/App.test.tsx`)
 - Preview invalidation when playlist name, track selection, or target count changes.
 - Conflict warning and disabled approval button until explicit replacement confirmation is checked.
+- Delayed stale preview response discarded when inputs change in-flight.
+- AI Command Center submission, loading state, structured decision preview, clear button, error display, and Settings Test Connection.
+
+### Stage 2 Backend Tests (`backend/tests/test_stage2_llm.py` & `test_stage2_live_opt_in.py`)
+- Provider selection, no silent fallback, missing/invalid credentials, invalid model config, timeouts, HTTP 429 `Retry-After`, malformed JSON, unknown actions, disallowed parameters, and no auto-execution of file-changing actions.
+- Opt-in live provider test (`RUN_LIVE_LLM_TESTS=1`).
 
 ### Desktop & Build Checks
 - `npm --prefix frontend test`

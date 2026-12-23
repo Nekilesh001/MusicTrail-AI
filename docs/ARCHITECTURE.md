@@ -34,3 +34,5 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
      - Writes UTF-8 extended M3U8 playlists atomically via a temporary sibling file + `os.fsync` + `os.replace`, preserving the original file on any failure.
    - **Audio Streamer** (`app/main.py`):
      - Serves local audio bytes by `track_id` only with HTTP `206 Partial Content` range support for seeking.
+   - **LLM Decision Layer** (`app/llm/`):
+     - Provider-independent interface (`GroqProvider`, `NvidiaProvider`) reading `.env` credentials server-side only, validating structured JSON decisions with Pydantic (`StructuredDecision`), and computing `requires_human_approval` in application code. See [docs/LLM_INTEGRATION.md](LLM_INTEGRATION.md).
