@@ -1,9 +1,10 @@
-"""UTF-8 Extended M3U8 playlist preview, creation, and resolution."""
+"""UTF-8 Extended M3U8 playlist preview, creation, atomic replacement, and resolution."""
 
 from __future__ import annotations
 
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -36,13 +37,61 @@ def validate_playlist_name(name: str) -> str:
     return cleaned
 
 
+def resolve_safe_playlist_destination(
+    library_root: str | Path,
+    name: str,
+) -> tuple[str, Path, Path, Path]:
+    """Validate and resolve the Playlists directory and target .m3u8 path inside library_root.
+
+    Rejects symlinks or Windows junctions that escape the authorized library root.
+    """
+    safe_name = validate_playlist_name(name)
+    root_candidate = Path(library_root)
+    if not root_candidate.exists() or not root_candidate.is_dir():
+        raise FileNotFoundError(f"Authorized library root does not exist: {library_root}")
+
+    resolved_root = root_candidate.resolve(strict=True)
+    playlists_dir = resolved_root / "Playlists"
+
+    if os.path.lexists(playlists_dir):
+        if playlists_dir.is_symlink():
+            resolved_playlists = playlists_dir.resolve(strict=True)
+            if not resolved_playlists.is_relative_to(resolved_root):
+                raise ValueError("Playlists directory symlink escapes authorized library root.")
+        resolved_playlists = playlists_dir.resolve(strict=True)
+        if not resolved_playlists.is_dir():
+            raise ValueError("Playlists path exists and is not a directory.")
+        if not resolved_playlists.is_relative_to(resolved_root):
+            raise ValueError("Playlists directory escapes authorized library root.")
+    else:
+        resolved_playlists = playlists_dir
+
+    playlist_path = resolved_playlists / f"{safe_name}.m3u8"
+    if os.path.lexists(playlist_path):
+        if playlist_path.is_dir():
+            raise ValueError("Target playlist path is a directory.")
+        resolved_file = playlist_path.resolve(strict=True)
+        if not resolved_file.is_relative_to(resolved_root):
+            raise ValueError("Target playlist file escapes authorized library root.")
+        if not resolved_file.is_relative_to(resolved_playlists):
+            raise ValueError("Target playlist file escapes Playlists directory.")
+
+    return safe_name, resolved_root, resolved_playlists, playlist_path
+
+
 def build_playlist_preview(
+    library_root: str | Path,
     name: str,
     tracks: list[dict[str, Any]],
     target_count: int,
 ) -> dict[str, Any]:
-    """Build a non-destructive playlist preview and detect any shortfall."""
-    safe_name = validate_playlist_name(name)
+    """Build a non-destructive playlist preview, detecting conflicts and shortfalls."""
+    safe_name, _resolved_root, _playlists_dir, playlist_path = (
+        resolve_safe_playlist_destination(library_root, name)
+    )
+    existing_playlist = os.path.lexists(playlist_path)
+    operation_type = "replace_playlist" if existing_playlist else "create_playlist"
+
     unique_tracks: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for track in tracks:
@@ -64,6 +113,8 @@ def build_playlist_preview(
     return {
         "name": safe_name,
         "target_rel_path": f"Playlists/{safe_name}.m3u8",
+        "operation_type": operation_type,
+        "existing_playlist": existing_playlist,
         "requested_count": target_count,
         "matched_count": matched_count,
         "shortfall": shortfall,
@@ -76,16 +127,27 @@ def write_m3u8_playlist(
     library_root: str | Path,
     name: str,
     tracks: list[dict[str, Any]],
+    *,
+    allow_replace: bool = False,
 ) -> Path:
-    """Write a UTF-8 extended M3U8 playlist with relative paths under <root>/Playlists/."""
-    safe_name = validate_playlist_name(name)
-    resolved_root = Path(library_root).resolve(strict=True)
-    playlists_dir = resolved_root / "Playlists"
-    playlists_dir.mkdir(parents=True, exist_ok=True)
+    """Atomically write a UTF-8 extended M3U8 playlist under <root>/Playlists/.
 
-    playlist_path = (playlists_dir / f"{safe_name}.m3u8").resolve()
-    if not playlist_path.is_relative_to(playlists_dir.resolve()):
-        raise ValueError("Resolved playlist path escaped Playlists directory.")
+    Never silently overwrites an existing playlist unless allow_replace is True.
+    """
+    safe_name, resolved_root, playlists_dir, playlist_path = (
+        resolve_safe_playlist_destination(library_root, name)
+    )
+
+    playlists_dir.mkdir(parents=True, exist_ok=True)
+    resolved_playlists = playlists_dir.resolve(strict=True)
+    if not resolved_playlists.is_relative_to(resolved_root):
+        raise ValueError("Playlists directory escapes authorized library root.")
+
+    playlist_path = resolved_playlists / f"{safe_name}.m3u8"
+    if os.path.lexists(playlist_path) and not allow_replace:
+        raise FileExistsError(
+            f"Playlist '{safe_name}.m3u8' already exists. Explicit replacement confirmation is required."
+        )
 
     lines: list[str] = ["#EXTM3U"]
     seen_ids: set[str] = set()
@@ -96,10 +158,10 @@ def write_m3u8_playlist(
         seen_ids.add(tid)
 
         track_abs = (resolved_root / str(track["rel_path"])).resolve(strict=True)
-        if not track_abs.is_relative_to(resolved_root):
-            raise ValueError(f"Track path escapes library root: {track['rel_path']}")
+        if not track_abs.is_relative_to(resolved_root) or not track_abs.is_file():
+            raise ValueError(f"Track path is unavailable or escapes library root: {track['rel_path']}")
 
-        rel_from_playlist = os.path.relpath(track_abs, playlists_dir).replace("\\", "/")
+        rel_from_playlist = os.path.relpath(track_abs, resolved_playlists).replace("\\", "/")
         duration_int = int(round(float(track.get("duration_sec", 0.0))))
         artist = str(track.get("artist", "Unknown Artist")).replace("\n", " ").strip()
         title = str(track.get("title", "Unknown Title")).replace("\n", " ").strip()
@@ -108,7 +170,20 @@ def write_m3u8_playlist(
         lines.append(rel_from_playlist)
 
     content = "\n".join(lines) + "\n"
-    playlist_path.write_text(content, encoding="utf-8")
+    tmp_path = resolved_playlists / f".{safe_name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, playlist_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
     return playlist_path
 
 
@@ -118,13 +193,12 @@ def read_m3u8_playlist(
     db_tracks_by_rel: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Read and resolve a UTF-8 M3U8 playlist under <root>/Playlists/."""
-    safe_name = validate_playlist_name(playlist_name)
-    resolved_root = Path(library_root).resolve(strict=True)
-    playlists_dir = (resolved_root / "Playlists").resolve()
-    playlist_path = (playlists_dir / f"{safe_name}.m3u8").resolve()
+    safe_name, resolved_root, resolved_playlists, playlist_path = (
+        resolve_safe_playlist_destination(library_root, playlist_name)
+    )
 
-    if not playlist_path.is_relative_to(playlists_dir):
-        raise ValueError("Invalid playlist path.")
+    if not resolved_playlists.exists():
+        raise FileNotFoundError(f"Playlist not found: {safe_name}.m3u8")
     if not playlist_path.exists():
         raise FileNotFoundError(f"Playlist not found: {safe_name}.m3u8")
 
@@ -155,7 +229,7 @@ def read_m3u8_playlist(
         if line.startswith("#"):
             continue
 
-        candidate = (playlists_dir / line)
+        candidate = resolved_playlists / line
         exists = False
         within_root = False
         rel_to_root = ""
@@ -200,9 +274,12 @@ def discover_disk_playlists(library_root: str | Path) -> list[dict[str, str]]:
     playlists_dir = resolved_root / "Playlists"
     if not playlists_dir.exists() or not playlists_dir.is_dir():
         return []
+    resolved_playlists = playlists_dir.resolve(strict=True)
+    if not resolved_playlists.is_relative_to(resolved_root):
+        return []
     found: list[dict[str, str]] = []
-    for p in sorted(playlists_dir.glob("*.m3u8")):
-        if p.is_file():
+    for p in sorted(resolved_playlists.glob("*.m3u8")):
+        if p.is_file() and p.resolve(strict=True).is_relative_to(resolved_root):
             found.append(
                 {
                     "name": p.stem,

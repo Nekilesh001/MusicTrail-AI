@@ -1,11 +1,14 @@
-"""FastAPI application for MusicTrail AI (Stage 1)."""
+"""FastAPI application for MusicTrail AI (Stage 1.1)."""
 
 from __future__ import annotations
 
-import json
 import mimetypes
+import os
 import secrets
 import socket
+import json
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -16,8 +19,10 @@ from pydantic import BaseModel, Field
 
 from .config import Settings, get_settings
 from .database import (
+    create_playlist_proposal,
     get_connection,
     get_library_by_root,
+    get_playlist_proposal,
     get_track_with_library,
     get_tracks_by_ids,
     init_db,
@@ -25,6 +30,7 @@ from .database import (
     list_playlists,
     query_tracks,
     replace_library_tracks,
+    update_playlist_proposal_status,
     upsert_library,
     upsert_playlist,
 )
@@ -32,6 +38,8 @@ from .playlists import (
     build_playlist_preview,
     discover_disk_playlists,
     read_m3u8_playlist,
+    resolve_safe_playlist_destination,
+    validate_playlist_name,
     write_m3u8_playlist,
 )
 from .scanner import scan_directory
@@ -41,6 +49,21 @@ MIME_BY_EXT = {
     ".flac": "audio/flac",
     ".wav": "audio/wav",
 }
+
+FORBIDDEN_ROOT_NAMES = {"windows", "program files", "program files (x86)"}
+
+
+def _validate_library_root_candidate(root_path: str) -> Path:
+    """Reject filesystem roots and OS system directories as music library roots."""
+    candidate = Path(root_path)
+    if not candidate.exists() or not candidate.is_dir():
+        raise HTTPException(status_code=404, detail=f"Library root does not exist: {root_path}")
+    resolved = candidate.resolve(strict=True)
+    if resolved.parent == resolved:
+        raise HTTPException(status_code=400, detail="Drive or filesystem root cannot be used as a library root.")
+    if any(part.lower() in FORBIDDEN_ROOT_NAMES for part in resolved.parts):
+        raise HTTPException(status_code=400, detail="System directories cannot be used as a library root.")
+    return resolved
 
 
 class ScanRequest(BaseModel):
@@ -52,13 +75,16 @@ class PlaylistPreviewRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     track_ids: list[str] = Field(default_factory=list)
     target_count: int = Field(default=5, ge=1, le=500)
+    allow_replace: bool = Field(default=False)
 
 
 class PlaylistCreateRequest(BaseModel):
+    proposal_id: str = Field(..., min_length=1)
     root_path: str = Field(..., min_length=1)
     name: str = Field(..., min_length=1, max_length=120)
     track_ids: list[str] = Field(..., min_length=1)
     approved: bool = Field(...)
+    allow_replace: bool = Field(default=False)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -66,7 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     init_db(cfg.db_path)
 
-    app = FastAPI(title="MusicTrail AI Backend", version="0.1.0")
+    app = FastAPI(title="MusicTrail AI Backend", version="0.1.1")
     app.state.settings = cfg
 
     def require_auth(
@@ -87,8 +113,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:
+        resolved_root = _validate_library_root_candidate(payload.root_path)
         try:
-            report = scan_directory(payload.root_path)
+            report = scan_directory(resolved_root)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except OSError as exc:
@@ -120,7 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
             if not lib:
-                raise HTTPException(status_code=404, detail="Library root has not been scanned yet.")
+                raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
             tracks = query_tracks(conn, int(lib["id"]), artist=artist, search=search)
             artists = list_artists(conn, int(lib["id"]))
         return {
@@ -137,13 +164,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
             if not lib:
-                raise HTTPException(status_code=404, detail="Library root has not been scanned yet.")
+                raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
             tracks = get_tracks_by_ids(conn, int(lib["id"]), payload.track_ids)
 
-        try:
-            return build_playlist_preview(payload.name, tracks, payload.target_count)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            try:
+                preview = build_playlist_preview(
+                    resolved_root,
+                    payload.name,
+                    tracks,
+                    payload.target_count,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            proposal_id = uuid.uuid4().hex
+            ordered_ids = [str(t["track_id"]) for t in preview["tracks"]]
+            proposal = create_playlist_proposal(
+                conn,
+                proposal_id=proposal_id,
+                library_id=int(lib["id"]),
+                root_path=resolved_root,
+                playlist_name=preview["name"],
+                track_ids=ordered_ids,
+                destination_rel_path=preview["target_rel_path"],
+                operation_type=preview["operation_type"],
+                allow_replace=payload.allow_replace,
+                target_count=payload.target_count,
+            )
+
+        return {
+            **preview,
+            "proposal_id": proposal["proposal_id"],
+            "allow_replace": proposal["allow_replace"],
+            "status": proposal["status"],
+            "created_at": proposal["created_at"],
+            "expires_at": proposal["expires_at"],
+        }
+
+    @app.post("/api/playlists/proposals/{proposal_id}/reject", dependencies=[Depends(require_auth)])
+    def reject_proposal(proposal_id: str) -> dict[str, str]:
+        with get_connection(cfg.db_path) as conn:
+            proposal = get_playlist_proposal(conn, proposal_id)
+            if not proposal:
+                raise HTTPException(status_code=404, detail="Proposal not found.")
+            if proposal["status"] == "pending":
+                update_playlist_proposal_status(conn, proposal_id, "rejected")
+        return {"proposal_id": proposal_id, "status": "rejected"}
 
     @app.post("/api/playlists", dependencies=[Depends(require_auth)])
     def create_playlist(payload: PlaylistCreateRequest) -> dict[str, Any]:
@@ -154,24 +222,97 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
         resolved_root = str(Path(payload.root_path).resolve())
+        try:
+            safe_name = validate_playlist_name(payload.name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
             if not lib:
-                raise HTTPException(status_code=404, detail="Library root has not been scanned yet.")
-            tracks = get_tracks_by_ids(conn, int(lib["id"]), payload.track_ids)
-            if not tracks:
-                raise HTTPException(status_code=400, detail="No valid tracks found for playlist.")
+                raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
+
+            proposal = get_playlist_proposal(conn, payload.proposal_id)
+            if not proposal:
+                raise HTTPException(status_code=404, detail="Invalid proposal ID.")
+
+            if proposal["status"] != "pending":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Proposal is '{proposal['status']}' and cannot be executed.",
+                )
+
+            expires_at = datetime.fromisoformat(proposal["expires_at"])
+            if datetime.now(timezone.utc) > expires_at:
+                update_playlist_proposal_status(conn, payload.proposal_id, "expired")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Proposal has expired. Please generate a new preview.",
+                )
+
+            expected_dest = f"Playlists/{safe_name}.m3u8"
+            if (
+                proposal["root_path"] != resolved_root
+                or proposal["playlist_name"] != safe_name
+                or proposal["track_ids"] != payload.track_ids
+                or proposal["destination_rel_path"] != expected_dest
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Stale or mismatched approval: parameters do not match the previewed proposal.",
+                )
+
+            tracks = get_tracks_by_ids(conn, int(lib["id"]), proposal["track_ids"])
+            if len(tracks) != len(proposal["track_ids"]):
+                raise HTTPException(
+                    status_code=409,
+                    detail="One or more tracks from the preview are no longer indexed.",
+                )
+
+            resolved_root_path = Path(resolved_root).resolve(strict=True)
+            for track in tracks:
+                track_file = (resolved_root_path / str(track["rel_path"])).resolve()
+                if not track_file.is_relative_to(resolved_root_path) or not track_file.is_file():
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Track file is missing on disk: {track['rel_path']}",
+                    )
 
             try:
-                written_path = write_m3u8_playlist(resolved_root, payload.name, tracks)
+                _, _, _, dest_path = resolve_safe_playlist_destination(resolved_root, safe_name)
+            except (ValueError, FileNotFoundError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            if os.path.lexists(dest_path) and not payload.allow_replace:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Playlist '{safe_name}.m3u8' already exists. Explicit replacement confirmation is required.",
+                )
+
+            try:
+                written_path = write_m3u8_playlist(
+                    resolved_root,
+                    safe_name,
+                    tracks,
+                    allow_replace=payload.allow_replace,
+                )
+            except FileExistsError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (ValueError, OSError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+            update_playlist_proposal_status(
+                conn,
+                payload.proposal_id,
+                "approved_consumed",
+                mark_consumed=True,
+            )
             rel_path = f"Playlists/{written_path.name}"
             record = upsert_playlist(conn, int(lib["id"]), written_path.stem, rel_path)
 
         return {
             "playlist": record,
+            "proposal_id": payload.proposal_id,
             "track_count": len(tracks),
             "written_path": str(written_path),
         }
@@ -181,7 +322,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_root = str(Path(root_path).resolve())
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
-            db_playlists = list_playlists(conn, int(lib["id"])) if lib else []
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
+            db_playlists = list_playlists(conn, int(lib["id"]))
         disk_playlists = discover_disk_playlists(resolved_root)
 
         merged: dict[str, dict[str, Any]] = {}
@@ -208,7 +351,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_root = str(Path(root_path).resolve())
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
-            db_tracks = query_tracks(conn, int(lib["id"])) if lib else []
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
+            db_tracks = query_tracks(conn, int(lib["id"]))
         by_rel = {t["rel_path"]: t for t in db_tracks}
 
         try:

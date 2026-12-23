@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -12,6 +13,11 @@ from typing import Any, Iterator
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
+
+
+def utc_expires_iso(minutes: int = 30) -> str:
+    """Return a future UTC timestamp in ISO-8601 format."""
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
 
 
 def init_db(db_path: Path) -> None:
@@ -56,6 +62,26 @@ def init_db(db_path: Path) -> None:
                 FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE,
                 UNIQUE (library_id, name)
             );
+
+            CREATE TABLE IF NOT EXISTS playlist_proposals (
+                proposal_id TEXT PRIMARY KEY,
+                library_id INTEGER NOT NULL,
+                root_path TEXT NOT NULL,
+                playlist_name TEXT NOT NULL,
+                track_ids_json TEXT NOT NULL,
+                destination_rel_path TEXT NOT NULL,
+                operation_type TEXT NOT NULL,
+                allow_replace INTEGER NOT NULL DEFAULT 0,
+                target_count INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                consumed_at TEXT,
+                FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_proposals_library_status
+                ON playlist_proposals (library_id, status);
             """
         )
         conn.commit()
@@ -247,3 +273,92 @@ def list_playlists(conn: sqlite3.Connection, library_id: int) -> list[dict[str, 
         (library_id,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def create_playlist_proposal(
+    conn: sqlite3.Connection,
+    *,
+    proposal_id: str,
+    library_id: int,
+    root_path: str,
+    playlist_name: str,
+    track_ids: list[str],
+    destination_rel_path: str,
+    operation_type: str,
+    allow_replace: bool,
+    target_count: int,
+    ttl_minutes: int = 30,
+) -> dict[str, Any]:
+    """Persist a pending server-side playlist proposal."""
+    created_at = utc_now_iso()
+    expires_at = utc_expires_iso(ttl_minutes)
+    conn.execute(
+        """
+        INSERT INTO playlist_proposals (
+            proposal_id, library_id, root_path, playlist_name,
+            track_ids_json, destination_rel_path, operation_type,
+            allow_replace, target_count, status, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        """,
+        (
+            proposal_id,
+            library_id,
+            root_path,
+            playlist_name,
+            json.dumps(track_ids),
+            destination_rel_path,
+            operation_type,
+            1 if allow_replace else 0,
+            target_count,
+            created_at,
+            expires_at,
+        ),
+    )
+    conn.commit()
+    row = get_playlist_proposal(conn, proposal_id)
+    assert row is not None
+    return row
+
+
+def get_playlist_proposal(
+    conn: sqlite3.Connection,
+    proposal_id: str,
+) -> dict[str, Any] | None:
+    """Fetch a playlist proposal by ID."""
+    row = conn.execute(
+        """
+        SELECT proposal_id, library_id, root_path, playlist_name,
+               track_ids_json, destination_rel_path, operation_type,
+               allow_replace, target_count, status, created_at, expires_at, consumed_at
+        FROM playlist_proposals
+        WHERE proposal_id = ?
+        """,
+        (proposal_id,),
+    ).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    data["track_ids"] = json.loads(data["track_ids_json"])
+    data["allow_replace"] = bool(data["allow_replace"])
+    return data
+
+
+def update_playlist_proposal_status(
+    conn: sqlite3.Connection,
+    proposal_id: str,
+    status_value: str,
+    *,
+    mark_consumed: bool = False,
+) -> None:
+    """Update a proposal's status (e.g. approved_consumed, rejected, expired)."""
+    consumed_at = utc_now_iso() if mark_consumed else None
+    conn.execute(
+        """
+        UPDATE playlist_proposals
+        SET status = ?,
+            consumed_at = COALESCE(?, consumed_at)
+        WHERE proposal_id = ?
+        """,
+        (status_value, consumed_at, proposal_id),
+    )
+    conn.commit()
