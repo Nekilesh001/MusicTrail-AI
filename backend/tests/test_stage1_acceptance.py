@@ -170,6 +170,7 @@ def test_stage1_end_to_end_acceptance(tmp_path: Path, temp_music_library: Path) 
         "/api/playlists",
         headers=headers,
         json={
+            "proposal_id": preview_data["proposal_id"],
             "root_path": str(temp_music_library),
             "name": "Night Drive",
             "track_ids": first_five_ids,
@@ -180,12 +181,26 @@ def test_stage1_end_to_end_acceptance(tmp_path: Path, temp_music_library: Path) 
     expected_m3u8 = temp_music_library / "Playlists" / "Night Drive.m3u8"
     assert not expected_m3u8.exists()
 
-    # 6. Approve revised selection (swap #5 for #6) and write Night Drive.m3u8
+    # 6. Preview and approve revised selection (swap #5 for #6) and write Night Drive.m3u8
     revised_five_ids = [t["track_id"] for t in (matching_tracks[:4] + [matching_tracks[5]])]
+    revised_preview = client.post(
+        "/api/playlists/preview",
+        headers=headers,
+        json={
+            "root_path": str(temp_music_library),
+            "name": "Night Drive",
+            "track_ids": revised_five_ids,
+            "target_count": 5,
+        },
+    )
+    assert revised_preview.status_code == 200
+    revised_proposal_id = revised_preview.json()["proposal_id"]
+
     approve_res = client.post(
         "/api/playlists",
         headers=headers,
         json={
+            "proposal_id": revised_proposal_id,
             "root_path": str(temp_music_library),
             "name": "Night Drive",
             "track_ids": revised_five_ids,
