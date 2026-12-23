@@ -4,26 +4,29 @@
 
 Every stage of MusicTrail AI is verified with automated tests using generated temporary fixtures (never touching any personal music library) and manual verification steps.
 
-## Stage 1 Testing
+## Stage 1 & 1.1 Testing
 
-### Automated Tests (`backend/tests/`)
-- **Scanner Tests**:
-  - Recursive scan of `.mp3`, `.flac`, `.wav` with Unicode tags (including Tamil characters and spaces).
-  - Handling of missing tags, corrupt/zero-byte audio files, and unsupported formats (`.aac`, `.ogg`, etc.).
-  - Exclusion of temporary download files (`.tmp`, `.part`, `.crdownload`) and symlinks/junctions escaping the library root.
-  - Stable `track_id` generation across rescans.
-- **Stage 1 Acceptance Test (`test_stage1_acceptance.py`)**:
-  - Generates a temporary library with 6 matching tracks (including Tamil artist/title tags and spaces) and 2 non-matching tracks.
-  - Previews 5 unique tracks for `Night Drive`.
-  - Rejects the preview once and verifies no `.m3u8` file was written to disk.
-  - Approves a revised 5-track selection and writes `Playlists/Night Drive.m3u8` under the root.
-  - Reopens and resolves all 5 entries from `Night Drive.m3u8`, verifying 5 unique existing files, UTF-8 encoding, and relative paths from `Playlists/`.
-  - Tests audio playback and HTTP Range seeking (`Range: bytes=0-1023` -> `206 Partial Content`) for a track ID.
-  - Verifies original audio files are byte-for-byte unchanged (SHA-256) and no duplicate audio files were created.
-  - Simulates backend restart (new FastAPI app + DB instance) and reopens the saved playlist.
-  - Tests shortfall scenario (only 3 matching tracks for a 5-track request) and verifies shortfall reporting.
+### Backend Automated Tests (`backend/tests/`)
+- `test_stage1_acceptance.py`:
+  - Generates a temporary library with 6 matching tracks (including Tamil characters and spaces) and 2 non-matching tracks, plus unsupported/corrupt/temp-download files.
+  - Verifies `401` auth enforcement, read-only scan, stable `track_id`s, preview & reject with zero disk writes, approved UTF-8 `.m3u8` creation with relative paths, reopening & resolving entries, HTTP `206` Range seeking, SHA-256 unchanged originals, simulated backend restart persistence, and shortfall reporting.
+- `test_security_and_edge_cases.py`:
+  - Missing tags fallback, unsafe/reserved playlist name rejection, `.m3u8` path-escape blocking, and ephemeral port subprocess startup.
+- `test_stage1_1_regressions.py`:
+  - Duplicate playlist conflict detection and cancelled replacement.
+  - Explicitly approved replacement (`allow_replace=True`).
+  - Original playlist preservation on atomic write failure (`os.replace` failure).
+  - Server-side proposal validation: invalid proposal ID, rejected approval, replayed approval, changed song selection, and changed playlist name.
+  - Missing tracks between preview and execution.
+  - Invalid playlist destination and unauthorized library root rejection.
+  - `Playlists` directory outside authorized root (junction/symlink escape).
 
-### Frontend & Desktop Checks
+### Frontend Component Tests (`frontend/src/App.test.tsx`)
+- Preview invalidation when playlist name, track selection, or target count changes.
+- Conflict warning and disabled approval button until explicit replacement confirmation is checked.
+
+### Desktop & Build Checks
+- `npm --prefix frontend test`
 - `npm --prefix frontend run typecheck`
 - `npm --prefix frontend run build`
-- One-command launcher (`npm --prefix frontend run dev:desktop`)
+- `npm --prefix frontend run dev:desktop`

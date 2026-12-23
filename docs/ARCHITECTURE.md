@@ -8,32 +8,29 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
    - **Main Process** (`electron/main.ts`):
      - Spawns the Python FastAPI backend on `127.0.0.1` using an ephemeral port (`0`).
      - Generates a per-launch 32-byte cryptographically random token (`MUSICTRAIL_AUTH_TOKEN`) and passes it to the backend via environment variable.
+     - Maintains an `authorizedRoots` allowlist populated only via the native folder picker (`dialog.showOpenDialog`) and persisted under `userData/authorized-roots.json`, rejecting arbitrary renderer-supplied paths.
      - Enforces strict security boundaries: `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, navigation/new-window blocking, and sender URL validation on all IPC handlers.
-     - Proxies all backend API requests and audio stream requests so the renderer never sees the backend port or auth token.
+     - Proxies all backend API requests and audio stream requests (`musictrail-media://track/<trackId>`) so the renderer never sees the backend port or auth token.
      - Terminates the backend process cleanly on app exit.
    - **Preload Script** (`electron/preload.ts`):
      - Exposes a minimal, typed `window.musictrail` API via `contextBridge`.
-     - Validates or passes only structured IPC calls (`pickFolder`, `scanLibrary`, `getTracks`, `previewPlaylist`, `createPlaylist`, `getPlaylists`, `getPlaylistEntries`, `getTrackAudioUrl`, `getBackendStatus`).
    - **React + Vite + TypeScript UI** (`src/`):
-     - Renders the library view, folder picker, artist filter, track selection, playlist preview/approval modal, saved playlist viewer, and HTML5 audio player with seeking.
+     - Modularized into `LibrarySelector`, `TrackTable`, `PlaylistBuilder`, `PlaylistPreview`, `SavedPlaylists`, and `AudioPlayer` under `src/components/`.
+     - Automatically invalidates any pending preview (and notifies the backend to reject the stale proposal) whenever the selected tracks, playlist name, target count, or library root changes.
 
 2. **Python FastAPI Backend (`backend/`)**:
    - **API Layer** (`app/main.py`):
-     - Listens on `127.0.0.1:<ephemeral_port>` and prints a single JSON readiness line (`{"port": ..., "status": "ready"}`) to stdout so Electron can discover the port.
-     - Enforces `X-Auth-Token` verification on all endpoints via FastAPI dependency.
-     - No permissive CORS (`CORSMiddleware` is not needed since Electron main proxies requests, or restricted strictly if needed).
+     - Listens on `127.0.0.1:<ephemeral_port>` and emits a single JSON readiness line (`{"port": ..., "status": "ready"}`) to stdout.
+     - Enforces `X-Auth-Token` verification on all endpoints.
+     - Rejects filesystem roots and OS system directories as library roots, and requires an authorized/scanned library record for all library and playlist queries.
    - **Scanner** (`app/scanner.py`):
-     - Read-only recursive directory traversal.
-     - Excludes program/system directories, temporary downloads (`.part`, `.crdownload`, `.tmp`), and symlinks/junctions pointing outside the allowed library root.
-     - Extracts metadata using `mutagen` for `.mp3`, `.flac`, and `.wav`.
-     - Gracefully handles Unicode (including Tamil, spaces, etc.), missing tags, corrupt files, and permission errors without aborting the scan.
-     - Computes deterministic stable `track_id` values and stores relative paths from the library root.
-     - Reports unsupported audio formats honestly in scan summaries.
+     - Read-only recursive directory traversal for `.mp3`, `.flac`, and `.wav` using `mutagen`.
+     - Excludes system directories, temporary downloads, and symlinks/junctions escaping the root.
    - **Database** (`app/database.py`):
-     - SQLite database storing `libraries`, `tracks`, and `playlists` metadata.
+     - SQLite database storing `libraries`, `tracks`, `playlists`, and `playlist_proposals` (server-side pending/rejected/expired/consumed proposals).
    - **Playlist Engine** (`app/playlists.py`):
-     - Generates UTF-8 extended M3U (`#EXTM3U` / `#EXTINF`) files under `<root>/Playlists/<Name>.m3u8`.
-     - Writes relative paths from the playlist directory (e.g., `../Artist/song.mp3`).
-     - Resolves saved `.m3u8` entries back to existing files on disk and detects missing/broken links.
+     - Validates playlist names and resolves `Playlists/` + target `.m3u8` paths strictly inside the authorized library root (blocking symlink/junction escapes).
+     - Detects existing playlists at preview time and rechecks conflicts at execution time, requiring explicit replacement confirmation (`allow_replace: true`).
+     - Writes UTF-8 extended M3U8 playlists atomically via a temporary sibling file + `os.fsync` + `os.replace`, preserving the original file on any failure.
    - **Audio Streamer** (`app/main.py`):
-     - Serves local audio bytes by `track_id` only (never arbitrary file paths) with HTTP `206 Partial Content` range support for seeking (`FileResponse` / `StreamingResponse`).
+     - Serves local audio bytes by `track_id` only with HTTP `206 Partial Content` range support for seeking.
