@@ -9,6 +9,7 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "dev:desktop": "concurrently -k -n vite,electron \"npm run dev:vite\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && electron .\"",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
     "build": "npm run build:electron && vite build"
   },
   "dependencies": {
@@ -16,13 +17,17 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
     "electron": "^34.0.0",
+    "jsdom": "^29.1.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.6",
+    "vitest": "^5.1.2",
     "wait-on": "^8.0.2"
   }
 }

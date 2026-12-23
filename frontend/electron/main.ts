@@ -42,6 +42,55 @@ const backendState: BackendState = {
 
 let mainWindow: BrowserWindow | null = null;
 const DEV_SERVER_URL = "http://127.0.0.1:5173";
+const authorizedRoots = new Set<string>();
+
+function getAuthorizedRootsFile(): string {
+  return path.join(app.getPath("userData"), "authorized-roots.json");
+}
+
+function loadAuthorizedRoots(): void {
+  try {
+    const file = getAuthorizedRootsFile();
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf-8")) as unknown;
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string" && item.trim()) {
+          authorizedRoots.add(path.resolve(item));
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt authorized-roots cache
+  }
+}
+
+function authorizeRoot(folderPath: string): string {
+  const resolved = path.resolve(folderPath);
+  authorizedRoots.add(resolved);
+  try {
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.writeFileSync(
+      getAuthorizedRootsFile(),
+      JSON.stringify(Array.from(authorizedRoots), null, 2),
+      "utf-8"
+    );
+  } catch {
+    // Non-fatal persistence error
+  }
+  return resolved;
+}
+
+function requireAuthorizedRoot(rootPath: unknown): string {
+  if (typeof rootPath !== "string" || !rootPath.trim()) {
+    throw new Error("Invalid rootPath.");
+  }
+  const resolved = path.resolve(rootPath);
+  if (!authorizedRoots.has(resolved)) {
+    throw new Error("Library root is not authorized. Please select it with the folder picker.");
+  }
+  return resolved;
+}
 
 function isDevMode(): boolean {
   return !app.isPackaged;
@@ -210,15 +259,13 @@ function registerIpcHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
-    return result.filePaths[0];
+    return authorizeRoot(result.filePaths[0]);
   });
 
   ipcMain.handle("musictrail:scanLibrary", async (event, rootPath: unknown) => {
     validateSender(event);
-    if (typeof rootPath !== "string" || !rootPath.trim()) {
-      throw new Error("Invalid rootPath.");
-    }
-    return callBackend("POST", "/api/library/scan", { root_path: rootPath });
+    const authorized = requireAuthorizedRoot(rootPath);
+    return callBackend("POST", "/api/library/scan", { root_path: authorized });
   });
 
   ipcMain.handle(
@@ -233,10 +280,8 @@ function registerIpcHandlers(): void {
         artist?: unknown;
         search?: unknown;
       };
-      if (typeof rootPath !== "string" || !rootPath.trim()) {
-        throw new Error("Invalid rootPath.");
-      }
-      const params = new URLSearchParams({ root_path: rootPath });
+      const authorized = requireAuthorizedRoot(rootPath);
+      const params = new URLSearchParams({ root_path: authorized });
       if (typeof artist === "string" && artist.trim()) {
         params.set("artist", artist.trim());
       }
@@ -254,25 +299,38 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid preview arguments.");
       }
-      const { rootPath, name, trackIds, targetCount } = args as {
+      const { rootPath, name, trackIds, targetCount, allowReplace } = args as {
         rootPath?: unknown;
         name?: unknown;
         trackIds?: unknown;
         targetCount?: unknown;
+        allowReplace?: unknown;
       };
-      if (
-        typeof rootPath !== "string" ||
-        typeof name !== "string" ||
-        !Array.isArray(trackIds)
-      ) {
+      const authorized = requireAuthorizedRoot(rootPath);
+      if (typeof name !== "string" || !Array.isArray(trackIds)) {
         throw new Error("Invalid preview payload.");
       }
       return callBackend("POST", "/api/playlists/preview", {
-        root_path: rootPath,
+        root_path: authorized,
         name,
         track_ids: trackIds.filter((id): id is string => typeof id === "string"),
         target_count: typeof targetCount === "number" ? targetCount : 5,
+        allow_replace: allowReplace === true,
       });
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:rejectProposal",
+    async (event, proposalId: unknown) => {
+      validateSender(event);
+      if (typeof proposalId !== "string" || !proposalId.trim()) {
+        throw new Error("Invalid proposalId.");
+      }
+      return callBackend(
+        "POST",
+        `/api/playlists/proposals/${encodeURIComponent(proposalId.trim())}/reject`
+      );
     }
   );
 
@@ -283,35 +341,39 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid playlist arguments.");
       }
-      const { rootPath, name, trackIds, approved } = args as {
+      const { proposalId, rootPath, name, trackIds, approved, allowReplace } = args as {
+        proposalId?: unknown;
         rootPath?: unknown;
         name?: unknown;
         trackIds?: unknown;
         approved?: unknown;
+        allowReplace?: unknown;
       };
+      const authorized = requireAuthorizedRoot(rootPath);
       if (
-        typeof rootPath !== "string" ||
+        typeof proposalId !== "string" ||
+        !proposalId.trim() ||
         typeof name !== "string" ||
         !Array.isArray(trackIds) ||
         approved !== true
       ) {
-        throw new Error("Explicit human approval is required.");
+        throw new Error("Explicit human approval and proposal ID are required.");
       }
       return callBackend("POST", "/api/playlists", {
-        root_path: rootPath,
+        proposal_id: proposalId.trim(),
+        root_path: authorized,
         name,
         track_ids: trackIds.filter((id): id is string => typeof id === "string"),
         approved: true,
+        allow_replace: allowReplace === true,
       });
     }
   );
 
   ipcMain.handle("musictrail:getPlaylists", async (event, rootPath: unknown) => {
     validateSender(event);
-    if (typeof rootPath !== "string" || !rootPath.trim()) {
-      throw new Error("Invalid rootPath.");
-    }
-    const params = new URLSearchParams({ root_path: rootPath });
+    const authorized = requireAuthorizedRoot(rootPath);
+    const params = new URLSearchParams({ root_path: authorized });
     return callBackend("GET", `/api/playlists?${params.toString()}`);
   });
 
@@ -323,10 +385,11 @@ function registerIpcHandlers(): void {
         throw new Error("Invalid playlist query.");
       }
       const { rootPath, name } = args as { rootPath?: unknown; name?: unknown };
-      if (typeof rootPath !== "string" || typeof name !== "string" || !name.trim()) {
-        throw new Error("Invalid playlist name or rootPath.");
+      const authorized = requireAuthorizedRoot(rootPath);
+      if (typeof name !== "string" || !name.trim()) {
+        throw new Error("Invalid playlist name.");
       }
-      const params = new URLSearchParams({ root_path: rootPath });
+      const params = new URLSearchParams({ root_path: authorized });
       const encodedName = encodeURIComponent(name.trim());
       return callBackend("GET", `/api/playlists/${encodedName}?${params.toString()}`);
     }
@@ -405,6 +468,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  loadAuthorizedRoots();
   registerMediaProtocol();
   registerIpcHandlers();
   try {

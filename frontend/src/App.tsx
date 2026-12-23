@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AudioPlayer } from "./components/AudioPlayer";
+import { LibrarySelector } from "./components/LibrarySelector";
+import { PlaylistBuilder } from "./components/PlaylistBuilder";
+import { PlaylistPreview } from "./components/PlaylistPreview";
+import { SavedPlaylists } from "./components/SavedPlaylists";
+import { TrackTable } from "./components/TrackTable";
 import type {
+  CurrentTrack,
   PlaylistDetail,
-  PlaylistPreview,
+  PlaylistPreview as PlaylistPreviewData,
   SavedPlaylistSummary,
   ScanSummary,
+  StatusMessage,
   TrackItem,
 } from "./types";
-
-function formatDuration(sec: number): string {
-  const total = Math.max(0, Math.round(sec));
-  const mins = Math.floor(total / 60);
-  const rem = total % 60;
-  return `${mins}:${rem.toString().padStart(2, "0")}`;
-}
 
 export function App() {
   const [backendReady, setBackendReady] = useState(false);
@@ -31,21 +32,29 @@ export function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [playlistName, setPlaylistName] = useState<string>("Night Drive");
   const [targetCount, setTargetCount] = useState<number>(5);
-  const [preview, setPreview] = useState<PlaylistPreview | null>(null);
+  const [preview, setPreview] = useState<PlaylistPreviewData | null>(null);
+  const [confirmReplace, setConfirmReplace] = useState<boolean>(false);
 
   const [savedPlaylists, setSavedPlaylists] = useState<SavedPlaylistSummary[]>([]);
   const [openedPlaylist, setOpenedPlaylist] = useState<PlaylistDetail | null>(null);
+  const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
+  const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
 
-  const [currentTrack, setCurrentTrack] = useState<{
-    track_id: string;
-    title: string;
-    artist: string;
-  } | null>(null);
-
-  const [statusMessage, setStatusMessage] = useState<{
-    kind: "success" | "warning" | "error";
-    text: string;
-  } | null>(null);
+  const invalidatePreview = useCallback(
+    (reason?: string) => {
+      if (preview) {
+        void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {
+          // Best-effort server-side invalidation
+        });
+        setPreview(null);
+        setConfirmReplace(false);
+        if (reason) {
+          setStatusMessage({ kind: "warning", text: reason });
+        }
+      }
+    },
+    [preview]
+  );
 
   // Poll backend readiness on startup
   useEffect(() => {
@@ -91,11 +100,10 @@ export function App() {
     setSavedPlaylists(playlistsRes.playlists);
   };
 
-  // Automatically reload library on startup if rootPath was persisted
   useEffect(() => {
     if (backendReady && rootPath) {
       void loadLibraryData(rootPath).catch(() => {
-        // Library might need initial scan
+        // Library might need initial scan or re-authorization
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -121,10 +129,10 @@ export function App() {
   const handlePickFolder = async () => {
     const chosen = await window.musictrail.pickFolder();
     if (!chosen) return;
+    invalidatePreview();
     setRootPath(chosen);
     localStorage.setItem("musictrail:lastRootPath", chosen);
     setSelectedIds(new Set());
-    setPreview(null);
     setOpenedPlaylist(null);
     await handleScan(chosen);
   };
@@ -154,6 +162,7 @@ export function App() {
   };
 
   const toggleTrackSelection = (trackId: string) => {
+    invalidatePreview("Selection changed. Please generate a fresh playlist preview.");
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(trackId)) {
@@ -166,6 +175,7 @@ export function App() {
   };
 
   const handleSelectTopFiltered = () => {
+    invalidatePreview("Selection changed. Please generate a fresh playlist preview.");
     const next = new Set<string>();
     for (const track of tracks.slice(0, Math.max(1, targetCount))) {
       next.add(track.track_id);
@@ -173,9 +183,20 @@ export function App() {
     setSelectedIds(next);
   };
 
+  const handlePlaylistNameChange = (name: string) => {
+    invalidatePreview("Playlist name changed. Please generate a fresh playlist preview.");
+    setPlaylistName(name);
+  };
+
+  const handleTargetCountChange = (count: number) => {
+    invalidatePreview("Target count changed. Please generate a fresh playlist preview.");
+    setTargetCount(count);
+  };
+
   const handlePreviewPlaylist = async () => {
     if (!rootPath) return;
     setStatusMessage(null);
+    setConfirmReplace(false);
     try {
       const res = await window.musictrail.previewPlaylist({
         rootPath,
@@ -192,8 +213,12 @@ export function App() {
     }
   };
 
-  const handleRejectPreview = () => {
+  const handleRejectPreview = async () => {
+    if (preview) {
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+    }
     setPreview(null);
+    setConfirmReplace(false);
     setStatusMessage({
       kind: "warning",
       text: "Preview rejected. No playlist files were written to disk.",
@@ -202,14 +227,25 @@ export function App() {
 
   const handleApprovePlaylist = async () => {
     if (!rootPath || !preview || preview.tracks.length === 0) return;
+    if (preview.existing_playlist && !confirmReplace) {
+      setStatusMessage({
+        kind: "error",
+        text: "Please confirm replacing the existing playlist before approving.",
+      });
+      return;
+    }
+
     try {
       const res = await window.musictrail.createPlaylist({
+        proposalId: preview.proposal_id,
         rootPath,
         name: preview.name,
         trackIds: preview.tracks.map((t) => t.track_id),
         approved: true,
+        allowReplace: preview.existing_playlist ? confirmReplace : false,
       });
       setPreview(null);
+      setConfirmReplace(false);
       setStatusMessage({
         kind: "success",
         text: `Saved ${res.playlist.rel_path} with ${res.track_count} track(s).`,
@@ -249,325 +285,77 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <h1>MusicTrail AI</h1>
-          <p>{rootPath ? `Library: ${rootPath}` : "No music folder selected"}</p>
-        </div>
-        <div className="topbar-actions">
-          <span
-            className={`status-pill ${
-              backendReady ? "ready" : backendError ? "error" : ""
-            }`}
-          >
-            {backendReady
-              ? "Backend Ready"
-              : backendError
-              ? `Backend Error: ${backendError}`
-              : "Starting Backend..."}
-          </span>
-          <button onClick={handlePickFolder} disabled={!backendReady || scanning}>
-            Select Music Folder
-          </button>
-          <button
-            onClick={() => void handleScan()}
-            disabled={!backendReady || !rootPath || scanning}
-          >
-            {scanning ? "Scanning..." : "Rescan"}
-          </button>
-        </div>
-      </header>
+      <LibrarySelector
+        rootPath={rootPath}
+        backendReady={backendReady}
+        backendError={backendError}
+        scanning={scanning}
+        onPickFolder={() => void handlePickFolder()}
+        onRescan={() => void handleScan()}
+      />
 
       <main className="main-grid">
-        <section className="panel">
-          <div className="panel-header">
-            <h2>Local Library ({tracks.length} tracks)</h2>
-            <span className="muted">{selectedCount} selected</span>
-          </div>
-
-          <div className="filters-row">
-            <select
-              aria-label="Filter by artist"
-              value={selectedArtist}
-              onChange={(e) => setSelectedArtist(e.target.value)}
-            >
-              <option value="">All Artists</option>
-              {artists.map((artist) => (
-                <option key={artist} value={artist}>
-                  {artist}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              placeholder="Search title, artist, album, or path..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <button onClick={handleSelectTopFiltered} disabled={tracks.length === 0}>
-              Select First {targetCount}
-            </button>
-          </div>
-
-          {statusMessage && (
-            <div className={`banner ${statusMessage.kind}`}>
-              {statusMessage.text}
-            </div>
-          )}
-
-          {scanSummary &&
-            (scanSummary.unsupported_files.length > 0 ||
-              scanSummary.corrupt_files.length > 0 ||
-              scanSummary.skipped_items.length > 0) && (
-              <div className="banner warning">
-                Scan notices: {scanSummary.unsupported_files.length} unsupported
-                format(s), {scanSummary.corrupt_files.length} corrupt file(s),{" "}
-                {scanSummary.skipped_items.length} skipped item(s).
-                {scanSummary.unsupported_files.length > 0 && (
-                  <div className="muted">
-                    Unsupported:{" "}
-                    {scanSummary.unsupported_files
-                      .slice(0, 5)
-                      .map((f) => `${f.rel_path} (${f.ext})`)
-                      .join(", ")}
-                  </div>
-                )}
-              </div>
-            )}
-
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th style={{ width: 36 }}>Pick</th>
-                  <th>Title</th>
-                  <th>Artist</th>
-                  <th>Album</th>
-                  <th>Fmt</th>
-                  <th>Time</th>
-                  <th style={{ width: 70 }}>Play</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tracks.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="muted">
-                      {rootPath
-                        ? "No matching tracks found."
-                        : "Choose a music folder to scan MP3, FLAC, and WAV files."}
-                    </td>
-                  </tr>
-                ) : (
-                  tracks.map((track) => (
-                    <tr key={track.track_id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(track.track_id)}
-                          onChange={() => toggleTrackSelection(track.track_id)}
-                        />
-                      </td>
-                      <td>{track.title}</td>
-                      <td>{track.artist}</td>
-                      <td>{track.album}</td>
-                      <td>{track.fmt.toUpperCase()}</td>
-                      <td>{formatDuration(track.duration_sec)}</td>
-                      <td>
-                        <button
-                          onClick={() =>
-                            setCurrentTrack({
-                              track_id: track.track_id,
-                              title: track.title,
-                              artist: track.artist,
-                            })
-                          }
-                        >
-                          Play
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <TrackTable
+          rootPath={rootPath}
+          tracks={tracks}
+          artists={artists}
+          selectedArtist={selectedArtist}
+          searchQuery={searchQuery}
+          selectedIds={selectedIds}
+          targetCount={targetCount}
+          scanSummary={scanSummary}
+          statusMessage={statusMessage}
+          onArtistChange={setSelectedArtist}
+          onSearchChange={setSearchQuery}
+          onSelectTopFiltered={handleSelectTopFiltered}
+          onToggleTrack={toggleTrackSelection}
+          onPlayTrack={(track) =>
+            setCurrentTrack({
+              track_id: track.track_id,
+              title: track.title,
+              artist: track.artist,
+            })
+          }
+        />
 
         <aside className="sidebar-stack">
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Playlist Builder</h2>
-            </div>
-            <div className="card-body">
-              <label className="field-row">
-                Playlist Name
-                <input
-                  type="text"
-                  value={playlistName}
-                  onChange={(e) => setPlaylistName(e.target.value)}
-                />
-              </label>
-              <label className="field-row">
-                Target Track Count
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={targetCount}
-                  onChange={(e) => setTargetCount(Number(e.target.value) || 1)}
-                />
-              </label>
-              <button
-                className="primary"
-                disabled={!rootPath || !playlistName.trim()}
-                onClick={handlePreviewPlaylist}
-              >
-                Preview Playlist ({selectedCount} selected)
-              </button>
+          <PlaylistBuilder
+            rootPath={rootPath}
+            playlistName={playlistName}
+            targetCount={targetCount}
+            selectedCount={selectedCount}
+            onNameChange={handlePlaylistNameChange}
+            onTargetCountChange={handleTargetCountChange}
+            onPreview={() => void handlePreviewPlaylist()}
+          >
+            {preview && (
+              <PlaylistPreview
+                preview={preview}
+                confirmReplace={confirmReplace}
+                onConfirmReplaceChange={setConfirmReplace}
+                onApprove={() => void handleApprovePlaylist()}
+                onReject={() => void handleRejectPreview()}
+              />
+            )}
+          </PlaylistBuilder>
 
-              {preview && (
-                <div className="banner">
-                  <strong>Preview: {preview.target_rel_path}</strong>
-                  <div className="muted">
-                    Matched {preview.matched_count} of {preview.requested_count}{" "}
-                    requested track(s).
-                  </div>
-
-                  {preview.shortfall > 0 && (
-                    <div className="banner warning" style={{ margin: "8px 0" }}>
-                      Shortfall: {preview.shortfall} fewer track(s) than
-                      requested. Options:
-                      <ul style={{ margin: "4px 0 0 18px", padding: 0 }}>
-                        {preview.options.map((opt) => (
-                          <li key={opt}>{opt}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 4,
-                      margin: "8px 0",
-                    }}
-                  >
-                    {preview.tracks.map((t, idx) => (
-                      <div key={t.track_id} className="muted">
-                        {idx + 1}. {t.artist} — {t.title}
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="button-row">
-                    <button
-                      className="primary"
-                      disabled={preview.tracks.length === 0}
-                      onClick={handleApprovePlaylist}
-                    >
-                      Approve & Write .m3u8
-                    </button>
-                    <button className="danger" onClick={handleRejectPreview}>
-                      Reject
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Saved Playlists ({savedPlaylists.length})</h2>
-            </div>
-            <div className="card-body">
-              {savedPlaylists.length === 0 ? (
-                <span className="muted">No playlists saved under Playlists/.</span>
-              ) : (
-                savedPlaylists.map((pl) => (
-                  <div key={pl.name} className="list-item">
-                    <div>
-                      <div>{pl.name}</div>
-                      <div className="muted">{pl.rel_path}</div>
-                    </div>
-                    <button onClick={() => void handleOpenPlaylist(pl.name)}>
-                      Open
-                    </button>
-                  </div>
-                ))
-              )}
-
-              {openedPlaylist && (
-                <div className="banner">
-                  <strong>
-                    {openedPlaylist.name} ({openedPlaylist.valid_entries}/
-                    {openedPlaylist.total_entries} valid)
-                  </strong>
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                      marginTop: 8,
-                    }}
-                  >
-                    {openedPlaylist.entries.map((entry, idx) => (
-                      <div key={`${entry.entry_path}-${idx}`} className="list-item">
-                        <div>
-                          <div>
-                            {entry.artist} — {entry.title}
-                          </div>
-                          <div className="muted">
-                            {entry.entry_path}{" "}
-                            {entry.exists ? "(OK)" : "(Missing)"}
-                          </div>
-                        </div>
-                        {entry.exists && entry.track_id && (
-                          <button
-                            onClick={() =>
-                              setCurrentTrack({
-                                track_id: entry.track_id!,
-                                title: entry.title,
-                                artist: entry.artist,
-                              })
-                            }
-                          >
-                            Play
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
+          <SavedPlaylists
+            playlists={savedPlaylists}
+            openedPlaylist={openedPlaylist}
+            onOpenPlaylist={(name) => void handleOpenPlaylist(name)}
+            onPlayEntry={(entry) => setCurrentTrack(entry)}
+          />
         </aside>
       </main>
 
-      <footer className="player-bar">
-        <div>
-          {currentTrack ? (
-            <>
-              <strong>{currentTrack.title}</strong>{" "}
-              <span className="muted">by {currentTrack.artist}</span>
-            </>
-          ) : (
-            <span className="muted">Select a track to play</span>
-          )}
-        </div>
-        <audio
-          key={currentTrack?.track_id || "none"}
-          controls
-          autoPlay={Boolean(currentTrack)}
-          src={
-            currentTrack
-              ? window.musictrail.getTrackAudioUrl(currentTrack.track_id)
-              : undefined
-          }
-        />
-      </footer>
+      <AudioPlayer
+        currentTrack={currentTrack}
+        audioUrl={
+          currentTrack
+            ? window.musictrail.getTrackAudioUrl(currentTrack.track_id)
+            : undefined
+        }
+      />
     </div>
   );
 }

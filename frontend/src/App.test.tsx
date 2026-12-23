@@ -1,0 +1,170 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import type { MusicTrailAPI, PlaylistPreview, TrackItem } from "./types";
+
+const sampleTracks: TrackItem[] = [
+  {
+    track_id: "track_1",
+    library_id: 1,
+    rel_path: "Artist/One.wav",
+    title: "One",
+    artist: "Artist",
+    album: "Album",
+    duration_sec: 120,
+    fmt: "wav",
+    file_size: 1000,
+    mtime_ns: 1,
+  },
+  {
+    track_id: "track_2",
+    library_id: 1,
+    rel_path: "Artist/Two.wav",
+    title: "Two",
+    artist: "Artist",
+    album: "Album",
+    duration_sec: 130,
+    fmt: "wav",
+    file_size: 1000,
+    mtime_ns: 2,
+  },
+];
+
+function createMockApi(existingPlaylist = false): MusicTrailAPI {
+  let previewCounter = 0;
+  return {
+    getBackendStatus: vi.fn().mockResolvedValue({ ready: true, error: null }),
+    pickFolder: vi.fn().mockResolvedValue("D:\\TempMusic"),
+    scanLibrary: vi.fn().mockResolvedValue({
+      library_id: 1,
+      root_path: "D:\\TempMusic",
+      tracks_indexed: 2,
+      artists: ["Artist"],
+      unsupported_files: [],
+      corrupt_files: [],
+      skipped_items: [],
+      duration_ms: 12,
+    }),
+    getTracks: vi.fn().mockResolvedValue({
+      library_id: 1,
+      root_path: "D:\\TempMusic",
+      last_scanned_at: "2026-12-23T00:00:00Z",
+      artists: ["Artist"],
+      tracks: sampleTracks,
+    }),
+    previewPlaylist: vi.fn().mockImplementation(async ({ name, trackIds, targetCount }) => {
+      previewCounter += 1;
+      const preview: PlaylistPreview = {
+        proposal_id: `prop_${previewCounter}`,
+        name,
+        target_rel_path: `Playlists/${name}.m3u8`,
+        operation_type: existingPlaylist ? "replace_playlist" : "create_playlist",
+        existing_playlist: existingPlaylist,
+        allow_replace: false,
+        requested_count: targetCount ?? 5,
+        matched_count: trackIds.length,
+        shortfall: Math.max(0, (targetCount ?? 5) - trackIds.length),
+        options: [],
+        tracks: sampleTracks.filter((t) => trackIds.includes(t.track_id)),
+        status: "pending",
+        created_at: "2026-12-23T00:00:00Z",
+        expires_at: "2026-12-23T00:30:00Z",
+      };
+      return preview;
+    }),
+    rejectProposal: vi.fn().mockResolvedValue({ proposal_id: "prop_1", status: "rejected" }),
+    createPlaylist: vi.fn().mockResolvedValue({
+      playlist: { name: "Night Drive", rel_path: "Playlists/Night Drive.m3u8", updated_at: "2026-12-23T00:00:00Z" },
+      proposal_id: "prop_1",
+      track_count: 1,
+      written_path: "D:\\TempMusic\\Playlists\\Night Drive.m3u8",
+    }),
+    getPlaylists: vi.fn().mockResolvedValue({ playlists: [] }),
+    getPlaylistEntries: vi.fn().mockResolvedValue({
+      name: "Night Drive",
+      rel_path: "Playlists/Night Drive.m3u8",
+      entries: [],
+      total_entries: 0,
+      valid_entries: 0,
+    }),
+    getTrackAudioUrl: vi.fn().mockImplementation((id: string) => `musictrail-media://track/${id}`),
+  };
+}
+
+describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("invalidates preview when playlist name, selection, or target count changes", async () => {
+    const api = createMockApi(false);
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Select Music Folder"));
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    // Select track 1 and preview
+    fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText(/Preview Playlist/));
+    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
+
+    // 1. Change playlist name -> preview invalidated
+    fireEvent.change(screen.getByLabelText("Playlist Name"), { target: { value: "Morning Mix" } });
+    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
+    expect(api.rejectProposal).toHaveBeenCalledWith("prop_1");
+
+    // Preview again, then 2. change track selection -> preview invalidated
+    fireEvent.click(screen.getByText(/Preview Playlist/));
+    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText("Select Two"));
+    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
+
+    // Preview again, then 3. change target count -> preview invalidated
+    fireEvent.click(screen.getByText(/Preview Playlist/));
+    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("Target Track Count"), { target: { value: "3" } });
+    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
+  });
+
+  it("requires explicit replacement confirmation when playlist already exists", async () => {
+    const api = createMockApi(true);
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Select Music Folder"));
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText(/Preview Playlist/));
+
+    await waitFor(() => expect(screen.getByTestId("conflict-warning")).toBeInTheDocument());
+
+    const replaceBtn = screen.getByText("Approve & Replace .m3u8") as HTMLButtonElement;
+    expect(replaceBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByLabelText("Confirm replacing existing playlist"));
+    expect(replaceBtn.disabled).toBe(false);
+
+    fireEvent.click(replaceBtn);
+    await waitFor(() =>
+      expect(api.createPlaylist).toHaveBeenCalledWith(
+        expect.objectContaining({
+          proposalId: "prop_1",
+          approved: true,
+          allowReplace: true,
+        })
+      )
+    );
+  });
+});

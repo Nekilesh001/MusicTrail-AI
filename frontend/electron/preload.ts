@@ -25,13 +25,20 @@ export interface ScanSummary {
 }
 
 export interface PlaylistPreview {
+  proposal_id: string;
   name: string;
   target_rel_path: string;
+  operation_type: "create_playlist" | "replace_playlist";
+  existing_playlist: boolean;
+  allow_replace: boolean;
   requested_count: number;
   matched_count: number;
   shortfall: number;
   options: string[];
   tracks: TrackItem[];
+  status: string;
+  created_at: string;
+  expires_at: string;
 }
 
 export interface SavedPlaylistSummary {
@@ -80,15 +87,23 @@ contextBridge.exposeInMainWorld("musictrail", {
     name: string;
     trackIds: string[];
     targetCount?: number;
+    allowReplace?: boolean;
   }): Promise<PlaylistPreview> =>
     ipcRenderer.invoke("musictrail:previewPlaylist", args),
+  rejectProposal: (
+    proposalId: string
+  ): Promise<{ proposal_id: string; status: string }> =>
+    ipcRenderer.invoke("musictrail:rejectProposal", proposalId),
   createPlaylist: (args: {
+    proposalId: string;
     rootPath: string;
     name: string;
     trackIds: string[];
     approved: boolean;
+    allowReplace?: boolean;
   }): Promise<{
     playlist: SavedPlaylistSummary;
+    proposal_id: string;
     track_count: number;
     written_path: string;
   }> => ipcRenderer.invoke("musictrail:createPlaylist", args),
