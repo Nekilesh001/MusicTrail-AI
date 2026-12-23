@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioPlayer } from "./components/AudioPlayer";
 import { LibrarySelector } from "./components/LibrarySelector";
 import { PlaylistBuilder } from "./components/PlaylistBuilder";
@@ -39,9 +39,11 @@ export function App() {
   const [openedPlaylist, setOpenedPlaylist] = useState<PlaylistDetail | null>(null);
   const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
+  const previewRequestSeq = useRef<number>(0);
 
   const invalidatePreview = useCallback(
     (reason?: string) => {
+      previewRequestSeq.current += 1;
       if (preview) {
         void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {
           // Best-effort server-side invalidation
@@ -195,6 +197,7 @@ export function App() {
 
   const handlePreviewPlaylist = async () => {
     if (!rootPath) return;
+    const requestId = ++previewRequestSeq.current;
     setStatusMessage(null);
     setConfirmReplace(false);
     try {
@@ -204,8 +207,15 @@ export function App() {
         trackIds: Array.from(selectedIds),
         targetCount,
       });
+      if (requestId !== previewRequestSeq.current) {
+        void window.musictrail.rejectProposal(res.proposal_id).catch(() => {});
+        return;
+      }
       setPreview(res);
     } catch (err) {
+      if (requestId !== previewRequestSeq.current) {
+        return;
+      }
       setStatusMessage({
         kind: "error",
         text: err instanceof Error ? err.message : "Preview failed.",

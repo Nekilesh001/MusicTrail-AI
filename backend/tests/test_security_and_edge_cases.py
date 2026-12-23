@@ -64,14 +64,15 @@ def test_playlist_reader_blocks_path_escape(tmp_path: Path) -> None:
     assert detail["entries"][0]["exists"] is False
 
 
-def test_ephemeral_port_backend_subprocess(tmp_path: Path) -> None:
+@pytest.mark.parametrize("iteration", range(10))
+def test_ephemeral_port_backend_subprocess(tmp_path: Path, iteration: int) -> None:
     backend_dir = Path(__file__).resolve().parent.parent
     env = {
         **os.environ,
         "MUSICTRAIL_HOST": "127.0.0.1",
         "MUSICTRAIL_PORT": "0",
         "MUSICTRAIL_AUTH_TOKEN": "subproc-token",
-        "MUSICTRAIL_DB_PATH": str(tmp_path / "subproc.db"),
+        "MUSICTRAIL_DB_PATH": str(tmp_path / f"subproc_{iteration}.db"),
         "PYTHONUNBUFFERED": "1",
     }
     proc = subprocess.Popen(

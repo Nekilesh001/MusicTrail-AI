@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import uuid
@@ -79,6 +80,13 @@ def resolve_safe_playlist_destination(
     return safe_name, resolved_root, resolved_playlists, playlist_path
 
 
+def compute_file_fingerprint(file_path: Path) -> str | None:
+    """Return SHA-256 hex digest of an existing file, or None if it does not exist."""
+    if not os.path.lexists(file_path):
+        return None
+    return hashlib.sha256(file_path.read_bytes()).hexdigest()
+
+
 def build_playlist_preview(
     library_root: str | Path,
     name: str,
@@ -90,6 +98,9 @@ def build_playlist_preview(
         resolve_safe_playlist_destination(library_root, name)
     )
     existing_playlist = os.path.lexists(playlist_path)
+    existing_file_fingerprint = (
+        compute_file_fingerprint(playlist_path) if existing_playlist else None
+    )
     operation_type = "replace_playlist" if existing_playlist else "create_playlist"
 
     unique_tracks: list[dict[str, Any]] = []
@@ -115,6 +126,7 @@ def build_playlist_preview(
         "target_rel_path": f"Playlists/{safe_name}.m3u8",
         "operation_type": operation_type,
         "existing_playlist": existing_playlist,
+        "existing_file_fingerprint": existing_file_fingerprint,
         "requested_count": target_count,
         "matched_count": matched_count,
         "shortfall": shortfall,

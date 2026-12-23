@@ -72,6 +72,7 @@ def init_db(db_path: Path) -> None:
                 destination_rel_path TEXT NOT NULL,
                 operation_type TEXT NOT NULL,
                 allow_replace INTEGER NOT NULL DEFAULT 0,
+                existing_file_fingerprint TEXT,
                 target_count INTEGER NOT NULL,
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL,
@@ -85,6 +86,12 @@ def init_db(db_path: Path) -> None:
             """
         )
         conn.commit()
+    # Lightweight migration for existing databases missing existing_file_fingerprint
+    with sqlite3.connect(db_path) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(playlist_proposals)").fetchall()}
+        if "existing_file_fingerprint" not in cols:
+            conn.execute("ALTER TABLE playlist_proposals ADD COLUMN existing_file_fingerprint TEXT")
+            conn.commit()
 
 
 @contextmanager
@@ -286,6 +293,7 @@ def create_playlist_proposal(
     destination_rel_path: str,
     operation_type: str,
     allow_replace: bool,
+    existing_file_fingerprint: str | None,
     target_count: int,
     ttl_minutes: int = 30,
 ) -> dict[str, Any]:
@@ -297,8 +305,9 @@ def create_playlist_proposal(
         INSERT INTO playlist_proposals (
             proposal_id, library_id, root_path, playlist_name,
             track_ids_json, destination_rel_path, operation_type,
-            allow_replace, target_count, status, created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            allow_replace, existing_file_fingerprint, target_count,
+            status, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
         """,
         (
             proposal_id,
@@ -309,6 +318,7 @@ def create_playlist_proposal(
             destination_rel_path,
             operation_type,
             1 if allow_replace else 0,
+            existing_file_fingerprint,
             target_count,
             created_at,
             expires_at,
@@ -329,7 +339,8 @@ def get_playlist_proposal(
         """
         SELECT proposal_id, library_id, root_path, playlist_name,
                track_ids_json, destination_rel_path, operation_type,
-               allow_replace, target_count, status, created_at, expires_at, consumed_at
+               allow_replace, existing_file_fingerprint, target_count,
+               status, created_at, expires_at, consumed_at
         FROM playlist_proposals
         WHERE proposal_id = ?
         """,

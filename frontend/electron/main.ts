@@ -117,6 +117,26 @@ function resolvePythonExecutable(): string {
   return "python";
 }
 
+async function verifyBackendHealth(port: number, maxAttempts = 10): Promise<void> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      if (response.ok) {
+        const body = (await response.json()) as { status?: string };
+        if (body.status === "ok") {
+          return;
+        }
+      }
+    } catch {
+      // Retry until bounded limit
+    }
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  throw new Error("Backend failed health verification after startup.");
+}
+
 function startBackend(): Promise<void> {
   return new Promise((resolve, reject) => {
     const repoRoot = path.resolve(__dirname, "..", "..");
@@ -159,14 +179,27 @@ function startBackend(): Promise<void> {
         try {
           const msg = JSON.parse(trimmed) as { port?: number; status?: string };
           if (msg.status === "ready" && typeof msg.port === "number" && msg.port > 0) {
-            backendState.port = msg.port;
-            backendState.ready = true;
-            backendState.error = null;
-            if (!settled) {
-              settled = true;
-              clearTimeout(timeout);
-              resolve();
-            }
+            const boundPort = msg.port;
+            backendState.port = boundPort;
+            void verifyBackendHealth(boundPort)
+              .then(() => {
+                backendState.ready = true;
+                backendState.error = null;
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timeout);
+                  resolve();
+                }
+              })
+              .catch((err) => {
+                backendState.ready = false;
+                backendState.error = err instanceof Error ? err.message : String(err);
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timeout);
+                  reject(err);
+                }
+              });
           }
         } catch {
           // Ignore non-JSON log lines

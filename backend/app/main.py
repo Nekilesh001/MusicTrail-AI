@@ -36,6 +36,7 @@ from .database import (
 )
 from .playlists import (
     build_playlist_preview,
+    compute_file_fingerprint,
     discover_disk_playlists,
     read_m3u8_playlist,
     resolve_safe_playlist_destination,
@@ -191,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 destination_rel_path=preview["target_rel_path"],
                 operation_type=preview["operation_type"],
                 allow_replace=payload.allow_replace,
+                existing_file_fingerprint=preview["existing_file_fingerprint"],
                 target_count=payload.target_count,
             )
 
@@ -283,18 +285,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except (ValueError, FileNotFoundError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            if os.path.lexists(dest_path) and not payload.allow_replace:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Playlist '{safe_name}.m3u8' already exists. Explicit replacement confirmation is required.",
-                )
+            dest_exists_now = os.path.lexists(dest_path)
+            if proposal["operation_type"] == "create_playlist":
+                if payload.allow_replace:
+                    update_playlist_proposal_status(conn, payload.proposal_id, "invalidated")
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Cannot convert a create_playlist proposal into a replacement. Please generate a new preview.",
+                    )
+                if dest_exists_now:
+                    update_playlist_proposal_status(conn, payload.proposal_id, "invalidated")
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Destination playlist was created after preview. Please generate a new preview.",
+                    )
+            elif proposal["operation_type"] == "replace_playlist":
+                if not payload.allow_replace:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Playlist '{safe_name}.m3u8' already exists. Explicit replacement confirmation is required.",
+                    )
+                current_fingerprint = compute_file_fingerprint(dest_path)
+                if (
+                    not dest_exists_now
+                    or current_fingerprint != proposal["existing_file_fingerprint"]
+                ):
+                    update_playlist_proposal_status(conn, payload.proposal_id, "invalidated")
+                    raise HTTPException(
+                        status_code=409,
+                        detail="The existing playlist changed on disk since the preview was created. Please generate a new preview.",
+                    )
+            else:
+                update_playlist_proposal_status(conn, payload.proposal_id, "invalidated")
+                raise HTTPException(status_code=409, detail="Unsupported proposal operation type.")
 
             try:
                 written_path = write_m3u8_playlist(
                     resolved_root,
                     safe_name,
                     tracks,
-                    allow_replace=payload.allow_replace,
+                    allow_replace=(proposal["operation_type"] == "replace_playlist" and payload.allow_replace),
                 )
             except FileExistsError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -437,8 +467,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
+class ReadySignalingServer(uvicorn.Server):
+    """Uvicorn server that emits readiness JSON only after startup is listening."""
+
+    def __init__(self, config: uvicorn.Config, bound_port: int) -> None:
+        super().__init__(config)
+        self._bound_port = bound_port
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            print(json.dumps({"port": self._bound_port, "status": "ready"}), flush=True)
+
+
 def run_server() -> None:
-    """Bind to an ephemeral loopback port, emit readiness JSON, and serve."""
+    """Bind to an ephemeral loopback port, serve, and emit readiness JSON once listening."""
     cfg = get_settings()
     app = create_app(cfg)
 
@@ -446,15 +489,13 @@ def run_server() -> None:
     sock.bind((cfg.host, cfg.port))
     bound_port = sock.getsockname()[1]
 
-    print(json.dumps({"port": bound_port, "status": "ready"}), flush=True)
-
     config = uvicorn.Config(
         app,
         host=cfg.host,
         port=bound_port,
         log_level="warning",
     )
-    server = uvicorn.Server(config)
+    server = ReadySignalingServer(config, bound_port)
     server.run(sockets=[sock])
 
 

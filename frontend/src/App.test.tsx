@@ -167,4 +167,49 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
       )
     );
   });
+
+  it("discards delayed stale preview response when inputs change in-flight", async () => {
+    const api = createMockApi(false);
+    let resolveDelayed!: (value: PlaylistPreview) => void;
+    api.previewPlaylist = vi.fn().mockImplementation(
+      () =>
+        new Promise<PlaylistPreview>((resolve) => {
+          resolveDelayed = resolve;
+        })
+    );
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Select Music Folder"));
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText(/Preview Playlist/));
+
+    // User edits playlist name while preview request is still in-flight
+    fireEvent.change(screen.getByLabelText("Playlist Name"), { target: { value: "Updated Name" } });
+
+    // Delayed response finally resolves
+    resolveDelayed({
+      proposal_id: "prop_stale",
+      name: "Night Drive",
+      target_rel_path: "Playlists/Night Drive.m3u8",
+      operation_type: "create_playlist",
+      existing_playlist: false,
+      allow_replace: false,
+      requested_count: 5,
+      matched_count: 1,
+      shortfall: 4,
+      options: [],
+      tracks: [sampleTracks[0]],
+      status: "pending",
+      created_at: "2026-12-23T00:00:00Z",
+      expires_at: "2026-12-23T00:30:00Z",
+    });
+
+    await waitFor(() => expect(api.rejectProposal).toHaveBeenCalledWith("prop_stale"));
+    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
+  });
 });

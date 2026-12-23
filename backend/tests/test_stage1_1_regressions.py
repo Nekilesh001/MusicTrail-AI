@@ -343,3 +343,108 @@ def test_playlists_dir_outside_authorized_root_blocked(tmp_path: Path, monkeypat
     monkeypatch.setattr(Path, "resolve", _fake_resolve)
     with pytest.raises(ValueError, match="escapes authorized library root"):
         resolve_safe_playlist_destination(lib, "Test")
+
+
+def test_stale_playlist_replacement_rejected_when_file_changes_after_preview(api_env) -> None:
+    client, headers, lib, tracks = api_env
+    first = [tracks[0]["track_id"]]
+    second = [tracks[1]["track_id"]]
+
+    p1 = client.post(
+        "/api/playlists/preview",
+        headers=headers,
+        json={"root_path": str(lib), "name": "StaleCheck", "track_ids": first, "target_count": 1},
+    ).json()
+    assert (
+        client.post(
+            "/api/playlists",
+            headers=headers,
+            json={
+                "proposal_id": p1["proposal_id"],
+                "root_path": str(lib),
+                "name": "StaleCheck",
+                "track_ids": first,
+                "approved": True,
+            },
+        ).status_code
+        == 200
+    )
+
+    # Preview replacement
+    p2 = client.post(
+        "/api/playlists/preview",
+        headers=headers,
+        json={"root_path": str(lib), "name": "StaleCheck", "track_ids": second, "target_count": 1},
+    ).json()
+    assert p2["existing_playlist"] is True
+
+    # External edit to the playlist file on disk before approval execution
+    playlist_file = lib / "Playlists" / "StaleCheck.m3u8"
+    newer_content = "#EXTM3U\n#EXTINF:1,External - Newer\n../Artist A/Track 3.wav\n"
+    playlist_file.write_text(newer_content, encoding="utf-8")
+
+    # Execution must fail with 409, preserve the newer file, and invalidate the proposal
+    res = client.post(
+        "/api/playlists",
+        headers=headers,
+        json={
+            "proposal_id": p2["proposal_id"],
+            "root_path": str(lib),
+            "name": "StaleCheck",
+            "track_ids": second,
+            "approved": True,
+            "allow_replace": True,
+        },
+    )
+    assert res.status_code == 409
+    assert playlist_file.read_text(encoding="utf-8") == newer_content
+
+    # Retrying the invalidated proposal must also fail with 409
+    retry = client.post(
+        "/api/playlists",
+        headers=headers,
+        json={
+            "proposal_id": p2["proposal_id"],
+            "root_path": str(lib),
+            "name": "StaleCheck",
+            "track_ids": second,
+            "approved": True,
+            "allow_replace": True,
+        },
+    )
+    assert retry.status_code == 409
+
+
+def test_create_proposal_cannot_be_converted_to_replacement(api_env) -> None:
+    client, headers, lib, tracks = api_env
+    ids = [tracks[0]["track_id"]]
+
+    # Preview while playlist does NOT exist -> operation_type == "create_playlist"
+    p = client.post(
+        "/api/playlists/preview",
+        headers=headers,
+        json={"root_path": str(lib), "name": "RaceList", "track_ids": ids, "target_count": 1},
+    ).json()
+    assert p["operation_type"] == "create_playlist"
+
+    # File appears on disk after preview
+    playlists_dir = lib / "Playlists"
+    playlists_dir.mkdir(parents=True, exist_ok=True)
+    existing = playlists_dir / "RaceList.m3u8"
+    existing.write_text("#EXTM3U\n", encoding="utf-8")
+
+    # Attempting to convert create_playlist into replacement via allow_replace=True must fail with 409
+    res = client.post(
+        "/api/playlists",
+        headers=headers,
+        json={
+            "proposal_id": p["proposal_id"],
+            "root_path": str(lib),
+            "name": "RaceList",
+            "track_ids": ids,
+            "approved": True,
+            "allow_replace": True,
+        },
+    )
+    assert res.status_code == 409
+    assert existing.read_text(encoding="utf-8") == "#EXTM3U\n"
