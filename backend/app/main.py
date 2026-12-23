@@ -18,6 +18,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import Settings, get_settings
+from .llm.provider_factory import create_provider, get_llm_status
+from .llm.schemas import LLMError, LLMRateLimitError, compute_action_metadata
 from .database import (
     create_playlist_proposal,
     get_connection,
@@ -88,6 +90,18 @@ class PlaylistCreateRequest(BaseModel):
     allow_replace: bool = Field(default=False)
 
 
+class LLMTestConnectionRequest(BaseModel):
+    provider: str | None = Field(default=None)
+    model: str | None = Field(default=None)
+
+
+class LLMCommandRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=1000)
+    root_path: str | None = Field(default=None)
+    provider: str | None = Field(default=None)
+    model: str | None = Field(default=None)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or get_settings()
@@ -111,6 +125,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/api/llm/status", dependencies=[Depends(require_auth)])
+    def llm_status(
+        provider: str | None = Query(default=None),
+        model: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return get_llm_status(provider_override=provider, model_override=model)
+
+    @app.post("/api/llm/test-connection", dependencies=[Depends(require_auth)])
+    def llm_test_connection(payload: LLMTestConnectionRequest) -> dict[str, Any]:
+        try:
+            provider = create_provider(
+                provider_override=payload.provider,
+                model_override=payload.model,
+            )
+            decision = provider.test_connection()
+        except LLMRateLimitError as exc:
+            headers = (
+                {"Retry-After": str(int(exc.retry_after_sec))}
+                if exc.retry_after_sec is not None
+                else None
+            )
+            raise HTTPException(status_code=429, detail=exc.message, headers=headers) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+        return {
+            "ok": True,
+            "provider": provider.provider_name,
+            "model": provider.model,
+            "sample_action": decision.selected_action,
+        }
+
+    @app.post("/api/llm/command", dependencies=[Depends(require_auth)])
+    def llm_command(payload: LLMCommandRequest) -> dict[str, Any]:
+        context_summary: dict[str, Any] = {"library_scanned": False, "track_count": 0}
+        if payload.root_path and payload.root_path.strip():
+            resolved_root = str(Path(payload.root_path).resolve())
+            with get_connection(cfg.db_path) as conn:
+                lib = get_library_by_root(conn, resolved_root)
+                if lib:
+                    tracks = query_tracks(conn, int(lib["id"]))
+                    artists = list_artists(conn, int(lib["id"]))
+                    context_summary = {
+                        "library_scanned": True,
+                        "track_count": len(tracks),
+                        "sample_artists": artists[:15],
+                    }
+
+        try:
+            provider = create_provider(
+                provider_override=payload.provider,
+                model_override=payload.model,
+            )
+            decision = provider.decide_action(payload.command, context=context_summary)
+        except LLMRateLimitError as exc:
+            headers = (
+                {"Retry-After": str(int(exc.retry_after_sec))}
+                if exc.retry_after_sec is not None
+                else None
+            )
+            raise HTTPException(status_code=429, detail=exc.message, headers=headers) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+        enriched = compute_action_metadata(decision)
+        return {
+            **enriched,
+            "provider": provider.provider_name,
+            "model": provider.model,
+        }
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:
