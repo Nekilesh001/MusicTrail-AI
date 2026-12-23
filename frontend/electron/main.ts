@@ -1,0 +1,427 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  net,
+  protocol,
+  IpcMainInvokeEvent,
+} from "electron";
+import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "musictrail-media",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+interface BackendState {
+  port: number;
+  token: string;
+  process: ChildProcessWithoutNullStreams | null;
+  ready: boolean;
+  error: string | null;
+}
+
+const backendState: BackendState = {
+  port: 0,
+  token: crypto.randomBytes(32).toString("hex"),
+  process: null,
+  ready: false,
+  error: null,
+};
+
+let mainWindow: BrowserWindow | null = null;
+const DEV_SERVER_URL = "http://127.0.0.1:5173";
+
+function isDevMode(): boolean {
+  return !app.isPackaged;
+}
+
+function validateSender(event: IpcMainInvokeEvent): void {
+  const senderUrl = event.senderFrame?.url ?? "";
+  if (isDevMode()) {
+    if (senderUrl.startsWith(DEV_SERVER_URL)) {
+      return;
+    }
+  } else if (senderUrl.startsWith("file://")) {
+    return;
+  }
+  throw new Error(`Rejected IPC call from unexpected sender: ${senderUrl}`);
+}
+
+function resolvePythonExecutable(): string {
+  const repoRoot = path.resolve(__dirname, "..", "..");
+  const venvPython = path.join(repoRoot, ".venv", "Scripts", "python.exe");
+  if (fs.existsSync(venvPython)) {
+    return venvPython;
+  }
+  return "python";
+}
+
+function startBackend(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const repoRoot = path.resolve(__dirname, "..", "..");
+    const backendDir = path.join(repoRoot, "backend");
+    const pythonExe = resolvePythonExecutable();
+    const dbPath = path.join(app.getPath("userData"), "musictrail.db");
+
+    const child = spawn(pythonExe, ["-m", "app.main"], {
+      cwd: backendDir,
+      env: {
+        ...process.env,
+        MUSICTRAIL_HOST: "127.0.0.1",
+        MUSICTRAIL_PORT: "0",
+        MUSICTRAIL_AUTH_TOKEN: backendState.token,
+        MUSICTRAIL_DB_PATH: dbPath,
+        PYTHONUNBUFFERED: "1",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    backendState.process = child;
+    let settled = false;
+    let stdoutBuffer = "";
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        backendState.error = "Timed out waiting for Python backend startup.";
+        reject(new Error(backendState.error));
+      }
+    }, 15000);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBuffer += chunk.toString("utf-8");
+      const lines = stdoutBuffer.split(/\r?\n/);
+      stdoutBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const msg = JSON.parse(trimmed) as { port?: number; status?: string };
+          if (msg.status === "ready" && typeof msg.port === "number" && msg.port > 0) {
+            backendState.port = msg.port;
+            backendState.ready = true;
+            backendState.error = null;
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              resolve();
+            }
+          }
+        } catch {
+          // Ignore non-JSON log lines
+        }
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf-8").trim();
+      if (text && !settled) {
+        backendState.error = text;
+      }
+    });
+
+    child.on("exit", (code) => {
+      backendState.ready = false;
+      backendState.process = null;
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        const message = `Backend exited prematurely with code ${code ?? "unknown"}`;
+        backendState.error = message;
+        reject(new Error(message));
+      }
+    });
+  });
+}
+
+function stopBackend(): void {
+  const proc = backendState.process;
+  if (!proc) return;
+  backendState.process = null;
+  backendState.ready = false;
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    // Process may have already exited
+  }
+}
+
+async function callBackend<T>(
+  method: "GET" | "POST",
+  apiPath: string,
+  body?: unknown
+): Promise<T> {
+  if (!backendState.ready || backendState.port <= 0) {
+    throw new Error(backendState.error || "Backend is not ready.");
+  }
+
+  const url = `http://127.0.0.1:${backendState.port}${apiPath}`;
+  const response = await fetch(url, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Auth-Token": backendState.token,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  if (!response.ok) {
+    let detail = `Backend error (${response.status})`;
+    try {
+      const errJson = (await response.json()) as { detail?: string };
+      if (errJson.detail) detail = errJson.detail;
+    } catch {
+      // fallback to status message
+    }
+    throw new Error(detail);
+  }
+
+  return (await response.json()) as T;
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle("musictrail:backendStatus", (event) => {
+    validateSender(event);
+    return {
+      ready: backendState.ready,
+      error: backendState.error,
+    };
+  });
+
+  ipcMain.handle("musictrail:pickFolder", async (event) => {
+    validateSender(event);
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "Select Music Library Folder",
+      properties: ["openDirectory"],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
+  });
+
+  ipcMain.handle("musictrail:scanLibrary", async (event, rootPath: unknown) => {
+    validateSender(event);
+    if (typeof rootPath !== "string" || !rootPath.trim()) {
+      throw new Error("Invalid rootPath.");
+    }
+    return callBackend("POST", "/api/library/scan", { root_path: rootPath });
+  });
+
+  ipcMain.handle(
+    "musictrail:getTracks",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid query arguments.");
+      }
+      const { rootPath, artist, search } = args as {
+        rootPath?: unknown;
+        artist?: unknown;
+        search?: unknown;
+      };
+      if (typeof rootPath !== "string" || !rootPath.trim()) {
+        throw new Error("Invalid rootPath.");
+      }
+      const params = new URLSearchParams({ root_path: rootPath });
+      if (typeof artist === "string" && artist.trim()) {
+        params.set("artist", artist.trim());
+      }
+      if (typeof search === "string" && search.trim()) {
+        params.set("search", search.trim());
+      }
+      return callBackend("GET", `/api/library/tracks?${params.toString()}`);
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:previewPlaylist",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid preview arguments.");
+      }
+      const { rootPath, name, trackIds, targetCount } = args as {
+        rootPath?: unknown;
+        name?: unknown;
+        trackIds?: unknown;
+        targetCount?: unknown;
+      };
+      if (
+        typeof rootPath !== "string" ||
+        typeof name !== "string" ||
+        !Array.isArray(trackIds)
+      ) {
+        throw new Error("Invalid preview payload.");
+      }
+      return callBackend("POST", "/api/playlists/preview", {
+        root_path: rootPath,
+        name,
+        track_ids: trackIds.filter((id): id is string => typeof id === "string"),
+        target_count: typeof targetCount === "number" ? targetCount : 5,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:createPlaylist",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid playlist arguments.");
+      }
+      const { rootPath, name, trackIds, approved } = args as {
+        rootPath?: unknown;
+        name?: unknown;
+        trackIds?: unknown;
+        approved?: unknown;
+      };
+      if (
+        typeof rootPath !== "string" ||
+        typeof name !== "string" ||
+        !Array.isArray(trackIds) ||
+        approved !== true
+      ) {
+        throw new Error("Explicit human approval is required.");
+      }
+      return callBackend("POST", "/api/playlists", {
+        root_path: rootPath,
+        name,
+        track_ids: trackIds.filter((id): id is string => typeof id === "string"),
+        approved: true,
+      });
+    }
+  );
+
+  ipcMain.handle("musictrail:getPlaylists", async (event, rootPath: unknown) => {
+    validateSender(event);
+    if (typeof rootPath !== "string" || !rootPath.trim()) {
+      throw new Error("Invalid rootPath.");
+    }
+    const params = new URLSearchParams({ root_path: rootPath });
+    return callBackend("GET", `/api/playlists?${params.toString()}`);
+  });
+
+  ipcMain.handle(
+    "musictrail:getPlaylistEntries",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid playlist query.");
+      }
+      const { rootPath, name } = args as { rootPath?: unknown; name?: unknown };
+      if (typeof rootPath !== "string" || typeof name !== "string" || !name.trim()) {
+        throw new Error("Invalid playlist name or rootPath.");
+      }
+      const params = new URLSearchParams({ root_path: rootPath });
+      const encodedName = encodeURIComponent(name.trim());
+      return callBackend("GET", `/api/playlists/${encodedName}?${params.toString()}`);
+    }
+  );
+}
+
+function registerMediaProtocol(): void {
+  protocol.handle("musictrail-media", async (request) => {
+    if (!backendState.ready || backendState.port <= 0) {
+      return new Response("Backend not ready", { status: 503 });
+    }
+    const url = new URL(request.url);
+    if (url.hostname !== "track") {
+      return new Response("Forbidden", { status: 403 });
+    }
+    const trackId = url.pathname.replace(/^\/+/, "");
+    if (!/^[a-f0-9]{16,64}$/i.test(trackId)) {
+      return new Response("Invalid track ID", { status: 400 });
+    }
+
+    const headers = new Headers();
+    headers.set("X-Auth-Token", backendState.token);
+    const range = request.headers.get("range");
+    if (range) {
+      headers.set("Range", range);
+    }
+
+    return net.fetch(
+      `http://127.0.0.1:${backendState.port}/api/tracks/${trackId}/stream`,
+      {
+        method: "GET",
+        headers,
+      }
+    );
+  });
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1220,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    backgroundColor: "#0f1117",
+    title: "MusicTrail AI",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    if (isDevMode() && targetUrl.startsWith(DEV_SERVER_URL)) {
+      return;
+    }
+    if (!isDevMode() && targetUrl.startsWith("file://")) {
+      return;
+    }
+    event.preventDefault();
+  });
+
+  if (isDevMode()) {
+    void mainWindow.loadURL(DEV_SERVER_URL);
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  }
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(async () => {
+  registerMediaProtocol();
+  registerIpcHandlers();
+  try {
+    await startBackend();
+  } catch (err) {
+    console.error("Failed to start Python backend:", err);
+  }
+  createWindow();
+});
+
+app.on("before-quit", () => {
+  stopBackend();
+});
+
+app.on("window-all-closed", () => {
+  stopBackend();
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

@@ -1,0 +1,28 @@
+{
+  "name": "musictrail-ai-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MusicTrail AI Windows desktop application",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:vite": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "dev:desktop": "concurrently -k -n vite,electron \"npm run dev:vite\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && electron .\"",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "build": "npm run build:electron && vite build"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^34.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "wait-on": "^8.0.2"
+  }
+}
