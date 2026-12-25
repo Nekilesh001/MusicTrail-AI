@@ -82,14 +82,83 @@ class LLMProvider(ABC):
         self._http_client = http_client
 
     def validate_config(self) -> None:
-        if not self.api_key:
-            raise LLMConfigError(
-                f"{self.provider_name.upper()} API key is not configured. Set it in .env or environment variables."
-            )
+        self.validate_api_key()
         if not self.model:
             raise LLMConfigError(
                 f"{self.provider_name.upper()} model ID is not configured."
             )
+
+    def validate_api_key(self) -> None:
+        if not self.api_key:
+            raise LLMConfigError(
+                f"{self.provider_name.upper()} API key is not configured. Set it in .env or environment variables."
+            )
+
+    def list_models(self) -> list[dict[str, Any]]:
+        """Discover available models from the provider's OpenAI-compatible /models endpoint."""
+        self.validate_api_key()
+        url = f"{self.base_url.rstrip('/')}/models"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            if self._http_client is not None:
+                resp = self._http_client.get(url, headers=headers, timeout=self.timeout_sec)
+            else:
+                with httpx.Client(timeout=self.timeout_sec) as client:
+                    resp = client.get(url, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise LLMTimeoutError(
+                f"{self.provider_name.upper()} model discovery timed out after {self.timeout_sec:.0f}s."
+            ) from exc
+        except httpx.RequestError as exc:
+            raise LLMError(
+                f"Network error discovering models from {self.provider_name.upper()}: {type(exc).__name__}"
+            ) from exc
+
+        if resp.status_code in {401, 403}:
+            raise LLMAuthError(
+                f"{self.provider_name.upper()} rejected the API credentials (HTTP {resp.status_code})."
+            )
+        if resp.status_code == 429:
+            retry_after = _parse_retry_after(resp.headers)
+            hint = f" Retry after {retry_after:.0f}s." if retry_after is not None else ""
+            raise LLMRateLimitError(
+                f"{self.provider_name.upper()} rate limit exceeded during model discovery (HTTP 429).{hint}",
+                retry_after_sec=retry_after,
+            )
+        if resp.status_code >= 400:
+            raise LLMError(
+                f"{self.provider_name.upper()} model discovery returned HTTP {resp.status_code}.",
+                status_code=502,
+            )
+
+        try:
+            payload = resp.json()
+            raw_models = payload.get("data", [])
+        except (ValueError, AttributeError) as exc:
+            raise LLMResponseError(
+                f"{self.provider_name.upper()} returned an unexpected /models response."
+            ) from exc
+
+        non_chat_markers = ("whisper", "tts", "guard", "embed", "moderation", "rerank")
+        models: list[dict[str, Any]] = []
+        for item in raw_models:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            model_id = str(item["id"]).strip()
+            lower_id = model_id.lower()
+            is_chat = not any(marker in lower_id for marker in non_chat_markers)
+            models.append(
+                {
+                    "id": model_id,
+                    "owned_by": str(item.get("owned_by", "")),
+                    "is_chat_candidate": is_chat,
+                }
+            )
+        models.sort(key=lambda m: (not m["is_chat_candidate"], m["id"].lower()))
+        return models
 
     @abstractmethod
     def _build_request_body(self, messages: list[dict[str, str]]) -> dict[str, Any]:

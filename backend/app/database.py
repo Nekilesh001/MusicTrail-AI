@@ -71,6 +71,10 @@ def init_db(db_path: Path) -> None:
                 track_ids_json TEXT NOT NULL,
                 destination_rel_path TEXT NOT NULL,
                 operation_type TEXT NOT NULL,
+                storage_mode TEXT NOT NULL DEFAULT 'reference',
+                include_m3u8 INTEGER NOT NULL DEFAULT 1,
+                estimated_bytes INTEGER NOT NULL DEFAULT 0,
+                copy_plan_json TEXT NOT NULL DEFAULT '[]',
                 allow_replace INTEGER NOT NULL DEFAULT 0,
                 existing_file_fingerprint TEXT,
                 target_count INTEGER NOT NULL,
@@ -81,17 +85,30 @@ def init_db(db_path: Path) -> None:
                 FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS app_preferences (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_proposals_library_status
                 ON playlist_proposals (library_id, status);
             """
         )
         conn.commit()
-    # Lightweight migration for existing databases missing existing_file_fingerprint
     with sqlite3.connect(db_path) as conn:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(playlist_proposals)").fetchall()}
-        if "existing_file_fingerprint" not in cols:
-            conn.execute("ALTER TABLE playlist_proposals ADD COLUMN existing_file_fingerprint TEXT")
-            conn.commit()
+        migrations = [
+            ("existing_file_fingerprint", "TEXT"),
+            ("storage_mode", "TEXT NOT NULL DEFAULT 'reference'"),
+            ("include_m3u8", "INTEGER NOT NULL DEFAULT 1"),
+            ("estimated_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("copy_plan_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                conn.execute(f"ALTER TABLE playlist_proposals ADD COLUMN {col_name} {col_def}")
+        conn.commit()
 
 
 @contextmanager
@@ -292,6 +309,10 @@ def create_playlist_proposal(
     track_ids: list[str],
     destination_rel_path: str,
     operation_type: str,
+    storage_mode: str = "reference",
+    include_m3u8: bool = True,
+    estimated_bytes: int = 0,
+    copy_plan: list[dict[str, Any]] | None = None,
     allow_replace: bool,
     existing_file_fingerprint: str | None,
     target_count: int,
@@ -305,9 +326,10 @@ def create_playlist_proposal(
         INSERT INTO playlist_proposals (
             proposal_id, library_id, root_path, playlist_name,
             track_ids_json, destination_rel_path, operation_type,
+            storage_mode, include_m3u8, estimated_bytes, copy_plan_json,
             allow_replace, existing_file_fingerprint, target_count,
             status, created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
         """,
         (
             proposal_id,
@@ -317,6 +339,10 @@ def create_playlist_proposal(
             json.dumps(track_ids),
             destination_rel_path,
             operation_type,
+            storage_mode,
+            1 if include_m3u8 else 0,
+            estimated_bytes,
+            json.dumps(copy_plan or []),
             1 if allow_replace else 0,
             existing_file_fingerprint,
             target_count,
@@ -339,6 +365,7 @@ def get_playlist_proposal(
         """
         SELECT proposal_id, library_id, root_path, playlist_name,
                track_ids_json, destination_rel_path, operation_type,
+               storage_mode, include_m3u8, estimated_bytes, copy_plan_json,
                allow_replace, existing_file_fingerprint, target_count,
                status, created_at, expires_at, consumed_at
         FROM playlist_proposals
@@ -350,6 +377,8 @@ def get_playlist_proposal(
         return None
     data = dict(row)
     data["track_ids"] = json.loads(data["track_ids_json"])
+    data["copy_plan"] = json.loads(data.get("copy_plan_json") or "[]")
+    data["include_m3u8"] = bool(data.get("include_m3u8", 1))
     data["allow_replace"] = bool(data["allow_replace"])
     return data
 
@@ -373,3 +402,24 @@ def update_playlist_proposal_status(
         (status_value, consumed_at, proposal_id),
     )
     conn.commit()
+
+
+def set_preference(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Store a non-secret application preference in SQLite."""
+    conn.execute(
+        """
+        INSERT INTO app_preferences (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        """,
+        (key, value, utc_now_iso()),
+    )
+    conn.commit()
+
+
+def get_preferences(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return all saved non-secret application preferences."""
+    rows = conn.execute("SELECT key, value FROM app_preferences").fetchall()
+    return {str(r["key"]): str(r["value"]) for r in rows}

@@ -10,7 +10,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
@@ -18,13 +18,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .config import Settings, get_settings
-from .llm.provider_factory import create_provider, get_llm_status
+from .llm.provider_factory import (
+    create_provider,
+    create_provider_for_discovery,
+    get_llm_status,
+)
 from .llm.schemas import LLMError, LLMRateLimitError, compute_action_metadata
 from .database import (
     create_playlist_proposal,
     get_connection,
     get_library_by_root,
     get_playlist_proposal,
+    get_preferences,
     get_track_with_library,
     get_tracks_by_ids,
     init_db,
@@ -32,11 +37,14 @@ from .database import (
     list_playlists,
     query_tracks,
     replace_library_tracks,
+    set_preference,
     update_playlist_proposal_status,
     upsert_library,
     upsert_playlist,
 )
 from .playlists import (
+    InsufficientStorageError,
+    StorageMode,
     build_playlist_preview,
     compute_file_fingerprint,
     discover_disk_playlists,
@@ -44,6 +52,7 @@ from .playlists import (
     resolve_safe_playlist_destination,
     validate_playlist_name,
     write_m3u8_playlist,
+    write_physical_playlist_folder,
 )
 from .scanner import scan_directory
 
@@ -80,6 +89,8 @@ class PlaylistPreviewRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     track_ids: list[str] = Field(default_factory=list)
     target_count: int = Field(default=5, ge=1, le=500)
+    storage_mode: StorageMode = Field(default="reference")
+    include_m3u8: bool = Field(default=True)
     allow_replace: bool = Field(default=False)
 
 
@@ -88,8 +99,15 @@ class PlaylistCreateRequest(BaseModel):
     root_path: str = Field(..., min_length=1)
     name: str = Field(..., min_length=1, max_length=120)
     track_ids: list[str] = Field(..., min_length=1)
+    storage_mode: StorageMode = Field(default="reference")
+    include_m3u8: bool = Field(default=True)
     approved: bool = Field(...)
     allow_replace: bool = Field(default=False)
+
+
+class LLMPreferencesRequest(BaseModel):
+    provider: Literal["groq", "nvidia"]
+    model: str = Field(default="", max_length=200)
 
 
 class LLMTestConnectionRequest(BaseModel):
@@ -128,22 +146,80 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    def _resolve_saved_llm_defaults() -> tuple[str | None, str | None]:
+        with get_connection(cfg.db_path) as conn:
+            prefs = get_preferences(conn)
+        saved_provider = prefs.get("llm_provider") or None
+        saved_model = None
+        if saved_provider == "groq":
+            saved_model = prefs.get("groq_model") or None
+        elif saved_provider == "nvidia":
+            saved_model = prefs.get("nvidia_model") or None
+        return saved_provider, saved_model
+
     @app.get("/api/llm/status", dependencies=[Depends(require_auth)])
     def llm_status(
         provider: str | None = Query(default=None),
         model: str | None = Query(default=None),
     ) -> dict[str, Any]:
+        saved_provider, saved_model = _resolve_saved_llm_defaults()
+        with get_connection(cfg.db_path) as conn:
+            prefs = get_preferences(conn)
         try:
-            return get_llm_status(provider_override=provider, model_override=model)
+            res = get_llm_status(
+                provider_override=provider or saved_provider,
+                model_override=model or saved_model,
+            )
+            if prefs.get("groq_model"):
+                res["providers"]["groq"]["default_model"] = prefs["groq_model"]
+            if prefs.get("nvidia_model"):
+                res["providers"]["nvidia"]["default_model"] = prefs["nvidia_model"]
+            return res
         except LLMError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
+    @app.post("/api/llm/preferences", dependencies=[Depends(require_auth)])
+    def save_llm_preferences(payload: LLMPreferencesRequest) -> dict[str, Any]:
+        cleaned_model = payload.model.strip()
+        with get_connection(cfg.db_path) as conn:
+            set_preference(conn, "llm_provider", payload.provider)
+            if payload.provider == "groq":
+                set_preference(conn, "groq_model", cleaned_model)
+            else:
+                set_preference(conn, "nvidia_model", cleaned_model)
+        return {
+            "provider": payload.provider,
+            "model": cleaned_model,
+            "saved": True,
+        }
+
+    @app.get("/api/llm/models", dependencies=[Depends(require_auth)])
+    def llm_models(provider: str | None = Query(default=None)) -> dict[str, Any]:
+        saved_provider, _ = _resolve_saved_llm_defaults()
+        try:
+            adapter = create_provider_for_discovery(provider_override=provider or saved_provider)
+            models = adapter.list_models()
+        except LLMRateLimitError as exc:
+            headers = (
+                {"Retry-After": str(int(exc.retry_after_sec))}
+                if exc.retry_after_sec is not None
+                else None
+            )
+            raise HTTPException(status_code=429, detail=exc.message, headers=headers) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return {
+            "provider": adapter.provider_name,
+            "models": models,
+        }
+
     @app.post("/api/llm/test-connection", dependencies=[Depends(require_auth)])
     def llm_test_connection(payload: LLMTestConnectionRequest) -> dict[str, Any]:
+        saved_provider, saved_model = _resolve_saved_llm_defaults()
         try:
             provider = create_provider(
-                provider_override=payload.provider,
-                model_override=payload.model,
+                provider_override=payload.provider or saved_provider,
+                model_override=payload.model or saved_model,
             )
             decision = provider.test_connection()
         except LLMRateLimitError as exc:
@@ -179,10 +255,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "sample_artists": artists[:15],
                     }
 
+        saved_provider, saved_model = _resolve_saved_llm_defaults()
         try:
             provider = create_provider(
-                provider_override=payload.provider,
-                model_override=payload.model,
+                provider_override=payload.provider or saved_provider,
+                model_override=payload.model or saved_model,
             )
             decision = provider.decide_action(payload.command, context=context_summary)
         except LLMRateLimitError as exc:
@@ -267,6 +344,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     payload.name,
                     tracks,
                     payload.target_count,
+                    storage_mode=payload.storage_mode,
+                    include_m3u8=payload.include_m3u8,
                 )
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -284,6 +363,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 track_ids=ordered_ids,
                 destination_rel_path=preview["target_rel_path"],
                 operation_type=preview["operation_type"],
+                storage_mode=preview["storage_mode"],
+                include_m3u8=preview["include_m3u8"],
+                estimated_bytes=preview["estimated_bytes"],
+                copy_plan=preview["copy_plan"],
                 allow_replace=payload.allow_replace,
                 existing_file_fingerprint=preview["existing_file_fingerprint"],
                 target_count=payload.target_count,
@@ -345,16 +428,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     detail="Proposal has expired. Please generate a new preview.",
                 )
 
-            expected_dest = f"Playlists/{safe_name}.m3u8"
+            expected_dest = (
+                f"Playlists/{safe_name}/"
+                if payload.storage_mode == "physical_folder"
+                else f"Playlists/{safe_name}.m3u8"
+            )
             if (
                 proposal["root_path"] != resolved_root
                 or proposal["playlist_name"] != safe_name
                 or proposal["track_ids"] != payload.track_ids
+                or proposal["storage_mode"] != payload.storage_mode
+                or (
+                    payload.storage_mode == "physical_folder"
+                    and proposal["include_m3u8"] != payload.include_m3u8
+                )
                 or proposal["destination_rel_path"] != expected_dest
             ):
                 raise HTTPException(
                     status_code=409,
-                    detail="Stale or mismatched approval: parameters do not match the previewed proposal.",
+                    detail="Stale or mismatched approval: parameters or storage mode do not match the previewed proposal.",
                 )
 
             tracks = get_tracks_by_ids(conn, int(lib["id"]), proposal["track_ids"])
@@ -374,7 +466,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
 
             try:
-                _, _, _, dest_path = resolve_safe_playlist_destination(resolved_root, safe_name)
+                _, _, _, dest_path = resolve_safe_playlist_destination(
+                    resolved_root,
+                    safe_name,
+                    storage_mode=payload.storage_mode,
+                )
             except (ValueError, FileNotFoundError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -396,7 +492,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not payload.allow_replace:
                     raise HTTPException(
                         status_code=409,
-                        detail=f"Playlist '{safe_name}.m3u8' already exists. Explicit replacement confirmation is required.",
+                        detail=f"Playlist '{safe_name}' already exists. Explicit replacement confirmation is required.",
                     )
                 current_fingerprint = compute_file_fingerprint(dest_path)
                 if (
@@ -412,13 +508,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 update_playlist_proposal_status(conn, payload.proposal_id, "invalidated")
                 raise HTTPException(status_code=409, detail="Unsupported proposal operation type.")
 
+            allow_rep = proposal["operation_type"] == "replace_playlist" and payload.allow_replace
+            copied_files: list[dict[str, Any]] = []
             try:
-                written_path = write_m3u8_playlist(
-                    resolved_root,
-                    safe_name,
-                    tracks,
-                    allow_replace=(proposal["operation_type"] == "replace_playlist" and payload.allow_replace),
-                )
+                if payload.storage_mode == "physical_folder":
+                    written_path, copied_files = write_physical_playlist_folder(
+                        resolved_root,
+                        safe_name,
+                        tracks,
+                        include_m3u8=payload.include_m3u8,
+                        allow_replace=allow_rep,
+                    )
+                    rel_path = f"Playlists/{written_path.name}/"
+                else:
+                    written_path = write_m3u8_playlist(
+                        resolved_root,
+                        safe_name,
+                        tracks,
+                        allow_replace=allow_rep,
+                    )
+                    rel_path = f"Playlists/{written_path.name}"
+            except InsufficientStorageError as exc:
+                raise HTTPException(status_code=507, detail=str(exc)) from exc
             except FileExistsError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (ValueError, OSError) as exc:
@@ -430,13 +541,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "approved_consumed",
                 mark_consumed=True,
             )
-            rel_path = f"Playlists/{written_path.name}"
-            record = upsert_playlist(conn, int(lib["id"]), written_path.stem, rel_path)
+            record = upsert_playlist(conn, int(lib["id"]), safe_name, rel_path)
 
         return {
             "playlist": record,
             "proposal_id": payload.proposal_id,
+            "storage_mode": payload.storage_mode,
+            "operation_type": proposal["operation_type"],
             "track_count": len(tracks),
+            "copied_files": copied_files,
             "written_path": str(written_path),
         }
 

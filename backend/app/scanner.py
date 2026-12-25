@@ -174,6 +174,9 @@ def scan_directory(root_dir: str | Path) -> ScanReport:
                 if name_lower in EXCLUDED_DIR_NAMES:
                     report.skipped_items.append({"path": entry.path, "reason": "excluded_directory"})
                     continue
+                if resolved_dir == resolved_root and name_lower == "playlists":
+                    report.skipped_items.append({"path": entry.path, "reason": "managed_playlists_directory"})
+                    continue
                 if not _is_within_root(entry_path, resolved_root):
                     report.skipped_items.append(
                         {"path": entry.path, "reason": "junction_outside_allowed_root"}

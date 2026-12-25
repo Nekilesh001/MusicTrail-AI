@@ -124,3 +124,29 @@ def create_provider(
 
     provider.validate_config()
     return provider
+
+
+def create_provider_for_discovery(
+    *,
+    provider_override: str | None = None,
+    timeout_sec: float = 15.0,
+    http_client: httpx.Client | None = None,
+) -> LLMProvider:
+    """Instantiate the selected provider with only API key validation for /models discovery."""
+    active_provider = resolve_provider_name(provider_override)
+    if active_provider == "groq":
+        provider: LLMProvider = GroqProvider(
+            api_key=os.environ.get("GROQ_API_KEY", ""),
+            model="",
+            timeout_sec=timeout_sec,
+            http_client=http_client,
+        )
+    else:
+        provider = NvidiaProvider(
+            api_key=os.environ.get("NVIDIA_API_KEY", ""),
+            model="",
+            timeout_sec=timeout_sec,
+            http_client=http_client,
+        )
+    provider.validate_api_key()
+    return provider
