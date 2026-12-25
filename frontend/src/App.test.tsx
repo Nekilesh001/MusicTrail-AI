@@ -126,7 +126,7 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
     }),
     submitLlmCommand: vi.fn().mockResolvedValue({
       provider: "groq",
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-20b",
       user_intent: "Find five songs by A. R. Rahman",
       selected_action: "search_local_tracks",
       parameters: { artist: "A. R. Rahman" },
@@ -136,6 +136,33 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
       requires_human_approval: false,
       action_status: "ready_for_preview",
       is_implemented: true,
+    }),
+    runAgentCommand: vi.fn().mockResolvedValue({
+      thread_id: "t1",
+      run_id: "run1",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Found 2 matching track(s) in your local library.",
+      tracks: sampleTracks,
+      playlists: [],
+      playback_track: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      activity: {
+        user_intent: "Find Arctic Monkeys songs",
+        selected_action: "search_local_tracks",
+        parameters: { artist: "Arctic Monkeys" },
+        goal_description: "Find Arctic Monkeys songs",
+        target_count: null,
+        explanation: "Searching local library.",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "completed",
+        iterations: 1,
+        observations: [{ tool: "search_local_tracks", status: "ok", matched_count: 2 }],
+        goal_satisfied: true,
+      },
     }),
     openPlaylistsFolder: vi.fn().mockResolvedValue(true),
   };
@@ -288,10 +315,10 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
   });
 
-  it("submits AI command, shows loading state, renders structured preview, and clears", async () => {
+  it("executes AI Assistant command, displays track results and collapsible Agent Activity, and clears", async () => {
     const api = createMockApi(false);
-    let resolveCmd!: (val: Awaited<ReturnType<MusicTrailAPI["submitLlmCommand"]>>) => void;
-    api.submitLlmCommand = vi.fn().mockImplementation(
+    let resolveCmd!: (val: Awaited<ReturnType<MusicTrailAPI["runAgentCommand"]>>) => void;
+    api.runAgentCommand = vi.fn().mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveCmd = resolve;
@@ -304,30 +331,48 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
 
     fireEvent.click(screen.getByText("AI Assistant"));
     const input = screen.getByLabelText("AI Command Input");
-    fireEvent.change(input, { target: { value: "Find five songs by A. R. Rahman." } });
-    fireEvent.click(screen.getByText("Submit Command"));
+    fireEvent.change(input, { target: { value: "Find me Arctic Monkeys songs" } });
+    fireEvent.click(screen.getByText("Send"));
 
-    expect(screen.getByText("Analyzing...")).toBeInTheDocument();
+    expect(screen.getByText("Running...")).toBeInTheDocument();
 
     resolveCmd({
+      thread_id: "t1",
+      run_id: "run1",
       provider: "groq",
-      model: "llama-3.3-70b-versatile",
-      user_intent: "Find five songs by A. R. Rahman",
-      selected_action: "search_local_tracks",
-      parameters: { artist: "A. R. Rahman" },
-      goal_description: "Search local tracks by A. R. Rahman",
-      target_count: 5,
-      explanation: "Searching local library for A. R. Rahman.",
-      requires_human_approval: false,
-      action_status: "ready_for_preview",
-      is_implemented: true,
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Found 2 matching track(s) in your local library.",
+      tracks: sampleTracks,
+      playlists: [],
+      playback_track: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      activity: {
+        user_intent: "Find Arctic Monkeys songs",
+        selected_action: "search_local_tracks",
+        parameters: { artist: "Arctic Monkeys" },
+        goal_description: "Find Arctic Monkeys songs",
+        target_count: null,
+        explanation: "Searching local library.",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "completed",
+        iterations: 1,
+        observations: [{ tool: "search_local_tracks", status: "ok", matched_count: 2 }],
+        goal_satisfied: true,
+      },
     });
 
-    await waitFor(() => expect(screen.getByTestId("decision-preview")).toBeInTheDocument());
-    expect(screen.getByText(/Action Preview: search_local_tracks/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("assistant-track-results")).toBeInTheDocument());
+    expect(screen.getByText("Found 2 matching track(s) in your local library.")).toBeInTheDocument();
+
+    // Expand Agent Activity
+    fireEvent.click(screen.getByText(/Agent Activity/));
+    expect(screen.getByTestId("agent-activity-details")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Clear"));
-    expect(screen.queryByTestId("decision-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-track-results")).not.toBeInTheDocument();
   });
 
   it("resets connection status on provider or model change and discards stale async responses", async () => {

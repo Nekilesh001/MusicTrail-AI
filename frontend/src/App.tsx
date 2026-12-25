@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, ListMusic, Music2, Sparkles } from "lucide-react";
 import { AISettings } from "./components/AISettings";
 import { AudioPlayer, type RepeatMode } from "./components/AudioPlayer";
-import { CommandCenter } from "./components/CommandCenter";
+import {
+  CommandCenter,
+  type AssistantChatMessage,
+} from "./components/CommandCenter";
 import { LibrarySelector } from "./components/LibrarySelector";
 import { PlaylistBuilder } from "./components/PlaylistBuilder";
 import { PlaylistPreviewModal } from "./components/PlaylistPreviewModal";
@@ -12,7 +15,6 @@ import { TrackTable } from "./components/TrackTable";
 import type {
   CurrentTrack,
   DiscoveredModel,
-  LLMDecisionPreview,
   LLMProviderName,
   LLMStatus,
   PlaylistDetail,
@@ -91,8 +93,9 @@ export function App() {
   } | null>(null);
   const [aiCommand, setAiCommand] = useState<string>("");
   const [aiSubmitting, setAiSubmitting] = useState<boolean>(false);
-  const [aiDecision, setAiDecision] = useState<LLMDecisionPreview | null>(null);
+  const [aiMessages, setAiMessages] = useState<AssistantChatMessage[]>([]);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [agentThreadId] = useState<string>(() => `thread-${Date.now()}`);
   const [availableModels, setAvailableModels] = useState<DiscoveredModel[]>([]);
   const [fetchingModels, setFetchingModels] = useState<boolean>(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -104,7 +107,7 @@ export function App() {
     (reason?: string) => {
       previewRequestSeq.current += 1;
       if (preview) {
-        void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+        void window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
         setPreview(null);
         setConfirmReplace(false);
         setModalError(null);
@@ -171,10 +174,10 @@ export function App() {
         setAiProvider(status.active_provider);
         setAiModel(status.active_model);
       })
-      .catch(() => {});
+      .catch(() => { });
 
     if (rootPath) {
-      void loadLibraryData(rootPath).catch(() => {});
+      void loadLibraryData(rootPath).catch(() => { });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendReady]);
@@ -191,7 +194,7 @@ export function App() {
         setTracks(res.tracks);
         setArtists(res.artists);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [backendReady, rootPath, selectedArtist, searchQuery]);
 
   const handlePickFolder = async () => {
@@ -289,7 +292,7 @@ export function App() {
         includeM3u8: effectiveIncludeM3u8,
       });
       if (requestId !== previewRequestSeq.current) {
-        void window.musictrail.rejectProposal(res.proposal_id).catch(() => {});
+        void window.musictrail.rejectProposal(res.proposal_id).catch(() => { });
         return;
       }
       setPlaylistName(res.name);
@@ -308,7 +311,7 @@ export function App() {
     setStorageMode(nextMode);
     localStorage.setItem("musictrail:preferredStorageMode", nextMode);
     if (preview) {
-      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
       await requestPlaylistPreview(modalPlaylistName, undefined, nextMode, includeM3u8);
     }
   };
@@ -316,7 +319,7 @@ export function App() {
   const handleIncludeM3u8Change = async (checked: boolean) => {
     setIncludeM3u8(checked);
     if (preview && storageMode === "physical_folder") {
-      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
       await requestPlaylistPreview(modalPlaylistName, undefined, storageMode, checked);
     }
   };
@@ -326,7 +329,7 @@ export function App() {
     setSelectedIds(new Set(nextIds));
     if (nextIds.length === 0) {
       if (preview) {
-        await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+        await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
       }
       setPreview((prev) => (prev ? { ...prev, tracks: [], matched_count: 0 } : null));
       return;
@@ -336,7 +339,7 @@ export function App() {
 
   const handleEditSelection = () => {
     if (preview) {
-      void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      void window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
     }
     setPreview(null);
     setConfirmReplace(false);
@@ -347,7 +350,7 @@ export function App() {
     const wasReplace = Boolean(preview?.existing_playlist);
     const plName = preview?.name ?? playlistName;
     if (preview) {
-      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
     }
     setPreview(null);
     setConfirmReplace(false);
@@ -517,7 +520,6 @@ export function App() {
     setAiConnectionStatus("untested");
     setAiTestMessage(null);
     setAiError(null);
-    setAiDecision(null);
   };
 
   const handleFetchModels = async () => {
@@ -568,7 +570,6 @@ export function App() {
     setAiConnectionStatus("untested");
     setAiTestMessage(null);
     setAiError(null);
-    setAiDecision(null);
   };
 
   const handleTestAiConnection = async () => {
@@ -602,23 +603,53 @@ export function App() {
   };
 
   const handleSubmitAiCommand = async () => {
-    if (!aiCommand.trim()) return;
+    const trimmed = aiCommand.trim();
+    if (!trimmed) return;
     const reqId = ++commandSeq.current;
+    const userMsgId = `u-${Date.now()}-${reqId}`;
+    setAiMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: "user", text: trimmed },
+    ]);
+    setAiCommand("");
     setAiSubmitting(true);
     setAiError(null);
-    setAiDecision(null);
     try {
-      const decision = await window.musictrail.submitLlmCommand({
-        command: aiCommand,
+      const result = await window.musictrail.runAgentCommand({
+        command: trimmed,
         rootPath: rootPath || undefined,
         provider: aiProvider,
         model: aiModel || undefined,
+        threadId: agentThreadId,
+        inputType: "text",
       });
       if (reqId !== commandSeq.current) return;
-      setAiDecision(decision);
+
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${result.run_id}`,
+          role: "assistant",
+          text: result.assistant_message,
+          result,
+        },
+      ]);
+
+      if (result.playback_track) {
+        startPlayback(result.playback_track, result.tracks.length > 0 ? result.tracks : [result.playback_track]);
+      }
+      if (result.selected_track_ids.length > 0 || result.activity.selected_action === "update_selection") {
+        setSelectedIds(new Set(result.selected_track_ids));
+      }
+      if (result.playlist_proposal_request) {
+        await requestPlaylistPreview(
+          result.playlist_proposal_request.name,
+          result.playlist_proposal_request.track_ids
+        );
+      }
     } catch (err) {
       if (reqId !== commandSeq.current) return;
-      setAiError(err instanceof Error ? err.message : "Command analysis failed.");
+      setAiError(err instanceof Error ? err.message : "Command execution failed.");
     } finally {
       if (reqId === commandSeq.current) {
         setAiSubmitting(false);
@@ -630,7 +661,7 @@ export function App() {
     commandSeq.current += 1;
     setAiSubmitting(false);
     setAiCommand("");
-    setAiDecision(null);
+    setAiMessages([]);
     setAiError(null);
   };
 
@@ -912,11 +943,25 @@ export function App() {
               connectionStatus={aiConnectionStatus}
               command={aiCommand}
               submitting={aiSubmitting}
-              decision={aiDecision}
+              messages={aiMessages}
+              selectedTrackIds={selectedIds}
               error={aiError}
               onCommandChange={setAiCommand}
               onSubmit={() => void handleSubmitAiCommand()}
               onClear={handleClearAiCommand}
+              onPlayTrack={(track, queue) => startPlayback(track, queue)}
+              onAddTrackToPlaylist={(trackId) => {
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(trackId)) next.delete(trackId);
+                  else next.add(trackId);
+                  return next;
+                });
+              }}
+              onOpenPlaylist={(name) => {
+                void handleOpenPlaylist(name);
+                setActiveSection("playlists");
+              }}
             />
           )}
 

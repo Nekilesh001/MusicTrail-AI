@@ -112,6 +112,38 @@ export interface LLMDecisionPreview {
   is_implemented: boolean;
 }
 
+export interface AgentRunResult {
+  thread_id: string;
+  run_id: string;
+  provider: LLMProviderName;
+  model: string;
+  assistant_message: string;
+  tracks: TrackItem[];
+  playlists: SavedPlaylistSummary[];
+  playback_track: CurrentTrack | null;
+  selected_track_ids: string[];
+  playlist_proposal_request: {
+    name: string;
+    track_ids: string[];
+    target_count: number;
+  } | null;
+  activity: {
+    user_intent: string;
+    selected_action: string;
+    parameters: Record<string, unknown>;
+    goal_description: string;
+    target_count: number | null;
+    explanation: string;
+    requires_human_approval: boolean;
+    action_status: string;
+    is_implemented: boolean;
+    execution_status: string;
+    iterations: number;
+    observations: Array<Record<string, unknown>>;
+    goal_satisfied: boolean;
+  };
+}
+
 export interface StatusMessage {
   kind: "success" | "warning" | "error";
   text: string;
@@ -200,6 +232,14 @@ export interface MusicTrailAPI {
     provider?: string;
     model?: string;
   }) => Promise<LLMDecisionPreview>;
+  runAgentCommand: (args: {
+    command: string;
+    rootPath?: string;
+    provider?: string;
+    model?: string;
+    threadId?: string;
+    inputType?: string;
+  }) => Promise<AgentRunResult>;
   openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 

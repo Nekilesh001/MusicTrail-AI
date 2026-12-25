@@ -141,6 +141,14 @@ contextBridge.exposeInMainWorld("musictrail", {
     provider?: string;
     model?: string;
   }) => ipcRenderer.invoke("musictrail:submitLlmCommand", args),
+  runAgentCommand: (args: {
+    command: string;
+    rootPath?: string;
+    provider?: string;
+    model?: string;
+    threadId?: string;
+    inputType?: string;
+  }) => ipcRenderer.invoke("musictrail:runAgentCommand", args),
   openPlaylistsFolder: (rootPath: string): Promise<boolean> =>
     ipcRenderer.invoke("musictrail:openPlaylistsFolder", rootPath),
 });

@@ -537,6 +537,39 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    "musictrail:runAgentCommand",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid agent command payload.");
+      }
+      const { command, rootPath, provider, model, threadId, inputType } = args as {
+        command?: unknown;
+        rootPath?: unknown;
+        provider?: unknown;
+        model?: unknown;
+        threadId?: unknown;
+        inputType?: unknown;
+      };
+      if (typeof command !== "string" || !command.trim()) {
+        throw new Error("Command cannot be empty.");
+      }
+      let authorizedRoot: string | undefined;
+      if (typeof rootPath === "string" && rootPath.trim()) {
+        authorizedRoot = requireAuthorizedRoot(rootPath);
+      }
+      return callBackend("POST", "/api/agent/run", {
+        command: command.trim(),
+        root_path: authorizedRoot,
+        provider: typeof provider === "string" && provider.trim() ? provider.trim() : undefined,
+        model: typeof model === "string" && model.trim() ? model.trim() : undefined,
+        thread_id: typeof threadId === "string" && threadId.trim() ? threadId.trim() : "default",
+        input_type: typeof inputType === "string" && inputType.trim() ? inputType.trim() : "text",
+      });
+    }
+  );
+
+  ipcMain.handle(
     "musictrail:openPlaylistsFolder",
     async (event, rootPath: unknown) => {
       validateSender(event);
@@ -617,6 +650,11 @@ function registerMediaProtocol(): void {
 }
 
 function createWindow(): void {
+  const preloadPath = path.join(__dirname, "preload.js");
+  if (!fs.existsSync(preloadPath)) {
+    console.error(`Preload script missing at: ${preloadPath}`);
+  }
+
   mainWindow = new BrowserWindow({
     width: 1220,
     height: 820,
@@ -625,7 +663,7 @@ function createWindow(): void {
     backgroundColor: "#0f1117",
     title: "MusicTrail AI",
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
+      preload: preloadPath,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,

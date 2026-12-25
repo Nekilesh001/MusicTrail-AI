@@ -1,5 +1,20 @@
-import { Sparkles } from "lucide-react";
-import type { LLMDecisionPreview, LLMProviderName } from "../types";
+import { useState } from "react";
+import { ChevronDown, ChevronRight, ListPlus, Play, Sparkles } from "lucide-react";
+import type { AgentRunResult, LLMProviderName, TrackItem } from "../types";
+
+function formatDuration(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${rem.toString().padStart(2, "0")}`;
+}
+
+export interface AssistantChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  result?: AgentRunResult;
+}
 
 interface CommandCenterProps {
   backendReady: boolean;
@@ -9,11 +24,15 @@ interface CommandCenterProps {
   connectionStatus: "untested" | "testing" | "connected" | "error";
   command: string;
   submitting: boolean;
-  decision: LLMDecisionPreview | null;
+  messages: AssistantChatMessage[];
+  selectedTrackIds: Set<string>;
   error: string | null;
   onCommandChange: (val: string) => void;
   onSubmit: () => void;
   onClear: () => void;
+  onPlayTrack: (track: TrackItem, queue: TrackItem[]) => void;
+  onAddTrackToPlaylist: (trackId: string) => void;
+  onOpenPlaylist: (name: string) => void;
 }
 
 export function CommandCenter({
@@ -24,18 +43,35 @@ export function CommandCenter({
   connectionStatus,
   command,
   submitting,
-  decision,
+  messages,
+  selectedTrackIds,
   error,
   onCommandChange,
   onSubmit,
   onClear,
+  onPlayTrack,
+  onAddTrackToPlaylist,
+  onOpenPlaylist,
 }: CommandCenterProps) {
+  const [expandedActivityIds, setExpandedActivityIds] = useState<Set<string>>(
+    new Set()
+  );
+
+  const toggleActivity = (id: string) => {
+    setExpandedActivityIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
     <section className="panel" data-testid="ai-command-center">
       <div className="panel-header">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Sparkles size={16} color="#8b5cf6" />
-          <h2>AI Command Center</h2>
+          <h2>AI Assistant</h2>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <span className="status-pill ai">
@@ -67,11 +103,191 @@ export function CommandCenter({
       </div>
 
       <div className="card-body">
+        {messages.length === 0 ? (
+          <div className="banner">
+            <strong>Ask MusicTrail AI</strong>
+            <div className="muted" style={{ marginTop: 4 }}>
+              Try: &ldquo;Find me Arctic Monkeys songs&rdquo;, &ldquo;Play the first one&rdquo;,
+              &ldquo;Add these songs to my playlist&rdquo;, or &ldquo;Show my existing playlists&rdquo;.
+            </div>
+          </div>
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              maxHeight: "52vh",
+              overflowY: "auto",
+              paddingRight: 4,
+            }}
+            data-testid="assistant-messages"
+          >
+            {messages.map((msg) => {
+              const res = msg.result;
+              const isExpanded = expandedActivityIds.has(msg.id);
+              return (
+                <div
+                  key={msg.id}
+                  className="banner"
+                  style={{
+                    borderColor:
+                      msg.role === "user"
+                        ? "rgba(139, 92, 246, 0.4)"
+                        : "var(--border)",
+                    background:
+                      msg.role === "user"
+                        ? "rgba(139, 92, 246, 0.08)"
+                        : "var(--surface-elevated)",
+                  }}
+                >
+                  <div className="muted" style={{ marginBottom: 4 }}>
+                    {msg.role === "user" ? "You" : "MusicTrail AI"}
+                  </div>
+                  <div style={{ fontSize: 13.5 }}>{msg.text}</div>
+
+                  {res && res.tracks.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        marginTop: 10,
+                      }}
+                      data-testid="assistant-track-results"
+                    >
+                      {res.tracks.map((track, idx) => {
+                        const isSelected = selectedTrackIds.has(track.track_id);
+                        return (
+                          <div key={track.track_id} className="list-item">
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 500 }}>
+                                {idx + 1}. {track.title}
+                              </div>
+                              <div className="muted">
+                                {track.artist} • {track.album} •{" "}
+                                {formatDuration(track.duration_sec)}
+                              </div>
+                            </div>
+                            <div className="button-row">
+                              <button
+                                type="button"
+                                aria-label={`Play ${track.title}`}
+                                onClick={() => onPlayTrack(track, res.tracks)}
+                              >
+                                <Play size={13} />
+                                <span>Play</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={isSelected ? "primary" : ""}
+                                onClick={() => onAddTrackToPlaylist(track.track_id)}
+                              >
+                                <ListPlus size={13} />
+                                <span>
+                                  {isSelected ? "Selected" : "Add to Playlist"}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {res && res.playlists.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        marginTop: 10,
+                      }}
+                    >
+                      {res.playlists.map((pl) => (
+                        <div key={pl.name} className="list-item">
+                          <div>
+                            <div style={{ fontWeight: 500 }}>{pl.name}</div>
+                            <div className="muted">{pl.rel_path}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenPlaylist(pl.name)}
+                          >
+                            Open
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {res && (
+                    <div style={{ marginTop: 10 }} data-testid="agent-activity-container">
+                      <button
+                        type="button"
+                        onClick={() => toggleActivity(msg.id)}
+                        aria-expanded={isExpanded}
+                      >
+                        {isExpanded ? (
+                          <ChevronDown size={14} />
+                        ) : (
+                          <ChevronRight size={14} />
+                        )}
+                        <span>Agent Activity ({res.activity.selected_action})</span>
+                      </button>
+
+                      {isExpanded && (
+                        <div
+                          className="banner"
+                          style={{ marginTop: 8, display: "grid", gap: 4 }}
+                          data-testid="agent-activity-details"
+                        >
+                          <div>
+                            <span className="muted">Selected Action:</span>{" "}
+                            <code>{res.activity.selected_action}</code>
+                          </div>
+                          <div>
+                            <span className="muted">Parameters:</span>{" "}
+                            <code>{JSON.stringify(res.activity.parameters)}</code>
+                          </div>
+                          <div>
+                            <span className="muted">Execution Status:</span>{" "}
+                            <code>{res.activity.execution_status}</code>
+                          </div>
+                          <div>
+                            <span className="muted">Iterations:</span>{" "}
+                            {res.activity.iterations}
+                          </div>
+                          <div>
+                            <span className="muted">Goal Progress:</span>{" "}
+                            {res.activity.goal_satisfied ? "Satisfied" : "Incomplete / Pending"}{" "}
+                            — {res.activity.goal_description}
+                          </div>
+                          <div>
+                            <span className="muted">Observations:</span>{" "}
+                            <code>{JSON.stringify(res.activity.observations)}</code>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {error && (
+          <div className="banner error" style={{ margin: 0 }} role="alert">
+            {error}
+          </div>
+        )}
+
         <div className="filters-row" style={{ padding: 0, borderBottom: "none" }}>
           <input
             type="text"
             aria-label="AI Command Input"
-            placeholder="Try: Find five songs by A. R. Rahman, or Create a playlist named Night Drive..."
+            placeholder="Try: Find me Arctic Monkeys songs, or Play the first one..."
             value={command}
             disabled={submitting}
             onChange={(e) => onCommandChange(e.target.value)}
@@ -86,62 +302,15 @@ export function CommandCenter({
             disabled={!backendReady || !command.trim() || submitting}
             onClick={onSubmit}
           >
-            {submitting ? "Analyzing..." : "Submit Command"}
+            {submitting ? "Running..." : "Send"}
           </button>
           <button
-            disabled={submitting && !command && !decision && !error}
+            disabled={submitting && !command && messages.length === 0 && !error}
             onClick={onClear}
           >
             Clear
           </button>
         </div>
-
-        {error && (
-          <div className="banner error" style={{ margin: 0 }} role="alert">
-            {error}
-          </div>
-        )}
-
-        {decision && (
-          <div className="banner" style={{ margin: 0 }} data-testid="decision-preview">
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-              <strong>Action Preview: {decision.selected_action}</strong>
-              <span className="muted">
-                {decision.requires_human_approval
-                  ? "Human approval required before execution"
-                  : "Read-only / non-destructive action"}
-              </span>
-            </div>
-
-            {!decision.is_implemented && (
-              <div className="banner warning" style={{ margin: "8px 0" }}>
-                Planned action: <code>{decision.selected_action}</code> is recognized by the
-                decision engine and scheduled for a future stage (not executed in Stage 2).
-              </div>
-            )}
-
-            <div style={{ display: "grid", gap: 4, marginTop: 8 }}>
-              <div>
-                <span className="muted">Intent:</span> {decision.user_intent}
-              </div>
-              <div>
-                <span className="muted">Goal:</span> {decision.goal_description}
-              </div>
-              {decision.target_count !== null && (
-                <div>
-                  <span className="muted">Target Count:</span> {decision.target_count}
-                </div>
-              )}
-              <div>
-                <span className="muted">Parameters:</span>{" "}
-                <code>{JSON.stringify(decision.parameters)}</code>
-              </div>
-              <div>
-                <span className="muted">Explanation:</span> {decision.explanation}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

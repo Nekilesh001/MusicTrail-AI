@@ -72,6 +72,45 @@ test("Electron desktop E2E: scan, play, seek 25/50/90%, reject, approve, conflic
 
     await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
 
+    // Task 1: Verify runtime preload bridge availability in Electron BrowserWindow
+    const bridgeTypes = await page.evaluate(() => ({
+      getLlmModels: typeof window.musictrail.getLlmModels,
+      saveLlmPreferences: typeof window.musictrail.saveLlmPreferences,
+      runAgentCommand: typeof window.musictrail.runAgentCommand,
+    }));
+    expect(bridgeTypes.getLlmModels).toBe("function");
+    expect(bridgeTypes.saveLlmPreferences).toBe("function");
+    expect(bridgeTypes.runAgentCommand).toBe("function");
+
+    // Verify Fetch Available Models through real Electron Settings UI (mocked IPC backend response)
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("musictrail:getLlmStatus");
+      ipcMain.handle("musictrail:getLlmStatus", () => ({
+        active_provider: "groq",
+        active_model: "openai/gpt-oss-20b",
+        active_key_configured: true,
+        providers: {
+          groq: { key_configured: true, default_model: "openai/gpt-oss-20b" },
+          nvidia: { key_configured: false, default_model: "" },
+        },
+      }));
+      ipcMain.removeHandler("musictrail:getLlmModels");
+      ipcMain.handle("musictrail:getLlmModels", () => ({
+        provider: "groq",
+        models: [
+          { id: "openai/gpt-oss-20b", owned_by: "OpenAI", is_chat_candidate: true },
+          { id: "whisper-large-v3", owned_by: "OpenAI", is_chat_candidate: false },
+        ],
+      }));
+    });
+    // Reload page so getLlmStatus picks up key_configured=true from mocked IPC
+    await page.reload();
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Fetch Available Models" }).click();
+    await expect(page.getByLabel("Discovered Model Select")).toBeVisible();
+    await page.getByRole("button", { name: "Home", exact: true }).click();
+
     // Stub native folder dialog to return generated temporary library
     await electronApp.evaluate(({ dialog }, targetRoot) => {
       dialog.showOpenDialog = async () => ({
@@ -217,6 +256,45 @@ test("Electron desktop E2E: modal footer visible & scrollable for 1, 5, 10, 50, 
     const page = await electronApp.firstWindow();
     await page.setViewportSize({ width: 1280, height: 720 });
     await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+
+    // Task 1: Verify runtime preload bridge availability in Electron BrowserWindow
+    const bridgeTypes = await page.evaluate(() => ({
+      getLlmModels: typeof window.musictrail.getLlmModels,
+      saveLlmPreferences: typeof window.musictrail.saveLlmPreferences,
+      runAgentCommand: typeof window.musictrail.runAgentCommand,
+    }));
+    expect(bridgeTypes.getLlmModels).toBe("function");
+    expect(bridgeTypes.saveLlmPreferences).toBe("function");
+    expect(bridgeTypes.runAgentCommand).toBe("function");
+
+    // Verify Fetch Available Models through real Electron Settings UI (mocked IPC backend response)
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("musictrail:getLlmStatus");
+      ipcMain.handle("musictrail:getLlmStatus", () => ({
+        active_provider: "groq",
+        active_model: "openai/gpt-oss-20b",
+        active_key_configured: true,
+        providers: {
+          groq: { key_configured: true, default_model: "openai/gpt-oss-20b" },
+          nvidia: { key_configured: false, default_model: "" },
+        },
+      }));
+      ipcMain.removeHandler("musictrail:getLlmModels");
+      ipcMain.handle("musictrail:getLlmModels", () => ({
+        provider: "groq",
+        models: [
+          { id: "openai/gpt-oss-20b", owned_by: "OpenAI", is_chat_candidate: true },
+          { id: "whisper-large-v3", owned_by: "OpenAI", is_chat_candidate: false },
+        ],
+      }));
+    });
+    // Reload page so getLlmStatus picks up key_configured=true from mocked IPC
+    await page.reload();
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: "Fetch Available Models" }).click();
+    await expect(page.getByLabel("Discovered Model Select")).toBeVisible();
+    await page.getByRole("button", { name: "Home", exact: true }).click();
 
     await electronApp.evaluate(({ dialog }, targetRoot) => {
       dialog.showOpenDialog = async () => ({
