@@ -335,11 +335,13 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid preview arguments.");
       }
-      const { rootPath, name, trackIds, targetCount, allowReplace } = args as {
+      const { rootPath, name, trackIds, targetCount, storageMode, includeM3u8, allowReplace } = args as {
         rootPath?: unknown;
         name?: unknown;
         trackIds?: unknown;
         targetCount?: unknown;
+        storageMode?: unknown;
+        includeM3u8?: unknown;
         allowReplace?: unknown;
       };
       const authorized = requireAuthorizedRoot(rootPath);
@@ -351,6 +353,8 @@ function registerIpcHandlers(): void {
         name,
         track_ids: trackIds.filter((id): id is string => typeof id === "string"),
         target_count: typeof targetCount === "number" ? targetCount : 5,
+        storage_mode: storageMode === "physical_folder" ? "physical_folder" : "reference",
+        include_m3u8: includeM3u8 !== false,
         allow_replace: allowReplace === true,
       });
     }
@@ -377,11 +381,13 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid playlist arguments.");
       }
-      const { proposalId, rootPath, name, trackIds, approved, allowReplace } = args as {
+      const { proposalId, rootPath, name, trackIds, storageMode, includeM3u8, approved, allowReplace } = args as {
         proposalId?: unknown;
         rootPath?: unknown;
         name?: unknown;
         trackIds?: unknown;
+        storageMode?: unknown;
+        includeM3u8?: unknown;
         approved?: unknown;
         allowReplace?: unknown;
       };
@@ -400,6 +406,8 @@ function registerIpcHandlers(): void {
         root_path: authorized,
         name,
         track_ids: trackIds.filter((id): id is string => typeof id === "string"),
+        storage_mode: storageMode === "physical_folder" ? "physical_folder" : "reference",
+        include_m3u8: includeM3u8 !== false,
         approved: true,
         allow_replace: allowReplace === true,
       });
@@ -447,6 +455,37 @@ function registerIpcHandlers(): void {
       }
       const query = params.toString();
       return callBackend("GET", `/api/llm/status${query ? `?${query}` : ""}`);
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:getLlmModels",
+    async (event, provider: unknown) => {
+      validateSender(event);
+      const params = new URLSearchParams();
+      if (typeof provider === "string" && provider.trim()) {
+        params.set("provider", provider.trim());
+      }
+      const query = params.toString();
+      return callBackend("GET", `/api/llm/models${query ? `?${query}` : ""}`);
+    }
+  );
+
+  ipcMain.handle(
+    "musictrail:saveLlmPreferences",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid preferences payload.");
+      }
+      const { provider, model } = args as { provider?: unknown; model?: unknown };
+      if (provider !== "groq" && provider !== "nvidia") {
+        throw new Error("Invalid provider.");
+      }
+      return callBackend("POST", "/api/llm/preferences", {
+        provider,
+        model: typeof model === "string" ? model.trim() : "",
+      });
     }
   );
 

@@ -151,7 +151,7 @@ test("Electron desktop E2E: scan, play, seek 25/50/90%, reject, approve, conflic
     await page.getByRole("button", { name: "My Library" }).click();
     await page.getByRole("button", { name: /Create Playlist \(1\)/ }).click();
     await expect(page.getByTestId("conflict-warning")).toBeVisible();
-    await page.getByRole("button", { name: "Reject / Cancel" }).click();
+    await page.getByRole("button", { name: "Cancel Replacement" }).click();
 
     // Responsive check at 1366x768 & 1920x1080
     for (const vp of [

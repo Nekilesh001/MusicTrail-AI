@@ -62,6 +62,9 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
         proposal_id: `prop_${previewCounter}`,
         name,
         target_rel_path: `Playlists/${name}.m3u8`,
+        storage_mode: "reference",
+        include_m3u8: true,
+        estimated_bytes: 0,
         operation_type: existingPlaylist ? "replace_playlist" : "create_playlist",
         existing_playlist: existingPlaylist,
         allow_replace: false,
@@ -80,6 +83,8 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
     createPlaylist: vi.fn().mockResolvedValue({
       playlist: { name: "Night Drive", rel_path: "Playlists/Night Drive.m3u8", updated_at: "2026-12-25T00:00:00Z" },
       proposal_id: "prop_1",
+      storage_mode: "reference",
+      operation_type: "create_playlist",
       track_count: 1,
       written_path: "D:\\TempMusic\\Playlists\\Night Drive.m3u8",
     }),
@@ -94,17 +99,29 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
     getTrackAudioUrl: vi.fn().mockImplementation((id: string) => `musictrail-media://track/${id}`),
     getLlmStatus: vi.fn().mockResolvedValue({
       active_provider: "groq",
-      active_model: "llama-3.3-70b-versatile",
+      active_model: "openai/gpt-oss-20b",
       active_key_configured: true,
       providers: {
-        groq: { key_configured: true, default_model: "llama-3.3-70b-versatile" },
+        groq: { key_configured: true, default_model: "openai/gpt-oss-20b" },
         nvidia: { key_configured: false, default_model: "" },
       },
+    }),
+    getLlmModels: vi.fn().mockResolvedValue({
+      provider: "groq",
+      models: [
+        { id: "openai/gpt-oss-20b", owned_by: "OpenAI", is_chat_candidate: true },
+        { id: "whisper-large-v3", owned_by: "OpenAI", is_chat_candidate: false },
+      ],
+    }),
+    saveLlmPreferences: vi.fn().mockResolvedValue({
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      saved: true,
     }),
     testLlmConnection: vi.fn().mockResolvedValue({
       ok: true,
       provider: "groq",
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-20b",
       sample_action: "list_playlists",
     }),
     submitLlmCommand: vi.fn().mockResolvedValue({
@@ -205,7 +222,7 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
 
     await waitFor(() => expect(screen.getByTestId("conflict-warning")).toBeInTheDocument());
 
-    const replaceBtn = screen.getByText("Approve & Replace .m3u8").closest("button") as HTMLButtonElement;
+    const replaceBtn = screen.getByText("Approve & Replace").closest("button") as HTMLButtonElement;
     expect(replaceBtn.disabled).toBe(true);
 
     fireEvent.click(screen.getByLabelText("Confirm replacing existing playlist"));
@@ -251,6 +268,9 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
       proposal_id: "prop_stale",
       name: "Night Drive",
       target_rel_path: "Playlists/Night Drive.m3u8",
+      storage_mode: "reference",
+      include_m3u8: true,
+      estimated_bytes: 0,
       operation_type: "create_playlist",
       existing_playlist: false,
       allow_replace: false,
@@ -362,5 +382,43 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
 
     await waitFor(() => expect(screen.getByLabelText("LLM Provider")).toHaveValue("nvidia"));
     expect(screen.queryByText(/Connected to GROQ/)).not.toBeInTheDocument();
+  });
+
+  it("distinguishes replacement cancellation message and fetches/saves discovered models", async () => {
+    const api = createMockApi(true);
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText(/Create Playlist \(1\)/));
+    await waitFor(() => expect(screen.getByTestId("conflict-warning")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Cancel Replacement"));
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Existing playlist replacement cancelled\. Existing playlist 'Night Drive' was preserved unchanged\./)
+      ).toBeInTheDocument()
+    );
+
+    // Settings -> Fetch Available Models -> Select & Save Preferences
+    fireEvent.click(screen.getByText("Settings"));
+    fireEvent.click(screen.getByText("Fetch Available Models"));
+    await waitFor(() => expect(screen.getByLabelText("Discovered Model Select")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Discovered Model Select"), {
+      target: { value: "openai/gpt-oss-20b" },
+    });
+    fireEvent.click(screen.getByText("Save Preferences"));
+    await waitFor(() =>
+      expect(api.saveLlmPreferences).toHaveBeenCalledWith({
+        provider: "groq",
+        model: "openai/gpt-oss-20b",
+      })
+    );
   });
 });

@@ -11,11 +11,13 @@ import { Sidebar, type NavSection } from "./components/Sidebar";
 import { TrackTable } from "./components/TrackTable";
 import type {
   CurrentTrack,
+  DiscoveredModel,
   LLMDecisionPreview,
   LLMProviderName,
   LLMStatus,
   PlaylistDetail,
   PlaylistPreview as PlaylistPreviewData,
+  PlaylistStorageMode,
   SavedPlaylistSummary,
   ScanSummary,
   StatusMessage,
@@ -52,6 +54,11 @@ export function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [playlistName, setPlaylistName] = useState<string>("Night Drive");
   const [targetCount, setTargetCount] = useState<string>("");
+  const [storageMode, setStorageMode] = useState<PlaylistStorageMode>(() => {
+    const saved = localStorage.getItem("musictrail:preferredStorageMode");
+    return saved === "physical_folder" ? "physical_folder" : "reference";
+  });
+  const [includeM3u8, setIncludeM3u8] = useState<boolean>(true);
   const [preview, setPreview] = useState<PlaylistPreviewData | null>(null);
   const [modalPlaylistName, setModalPlaylistName] = useState<string>("Night Drive");
   const [confirmReplace, setConfirmReplace] = useState<boolean>(false);
@@ -86,6 +93,10 @@ export function App() {
   const [aiSubmitting, setAiSubmitting] = useState<boolean>(false);
   const [aiDecision, setAiDecision] = useState<LLMDecisionPreview | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [availableModels, setAvailableModels] = useState<DiscoveredModel[]>([]);
+  const [fetchingModels, setFetchingModels] = useState<boolean>(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState<boolean>(false);
   const testConnSeq = useRef<number>(0);
   const commandSeq = useRef<number>(0);
 
@@ -244,7 +255,9 @@ export function App() {
 
   const requestPlaylistPreview = async (
     nameOverride?: string,
-    idsOverride?: string[]
+    idsOverride?: string[],
+    storageModeOverride?: PlaylistStorageMode,
+    includeM3u8Override?: boolean
   ) => {
     if (!rootPath) return;
     const ids = idsOverride ?? Array.from(selectedIds);
@@ -256,6 +269,8 @@ export function App() {
       return;
     }
     const effectiveName = (nameOverride ?? playlistName).trim() || "New Playlist";
+    const effectiveMode = storageModeOverride ?? storageMode;
+    const effectiveIncludeM3u8 = includeM3u8Override ?? includeM3u8;
     const parsedTarget = Number.parseInt(targetCount, 10);
     const effectiveTarget =
       Number.isFinite(parsedTarget) && parsedTarget >= 1 ? parsedTarget : ids.length;
@@ -270,6 +285,8 @@ export function App() {
         name: effectiveName,
         trackIds: ids,
         targetCount: effectiveTarget,
+        storageMode: effectiveMode,
+        includeM3u8: effectiveIncludeM3u8,
       });
       if (requestId !== previewRequestSeq.current) {
         void window.musictrail.rejectProposal(res.proposal_id).catch(() => {});
@@ -284,6 +301,23 @@ export function App() {
         kind: "error",
         text: err instanceof Error ? err.message : "Preview failed.",
       });
+    }
+  };
+
+  const handleStorageModeChange = async (nextMode: PlaylistStorageMode) => {
+    setStorageMode(nextMode);
+    localStorage.setItem("musictrail:preferredStorageMode", nextMode);
+    if (preview) {
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await requestPlaylistPreview(modalPlaylistName, undefined, nextMode, includeM3u8);
+    }
+  };
+
+  const handleIncludeM3u8Change = async (checked: boolean) => {
+    setIncludeM3u8(checked);
+    if (preview && storageMode === "physical_folder") {
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await requestPlaylistPreview(modalPlaylistName, undefined, storageMode, checked);
     }
   };
 
@@ -310,6 +344,8 @@ export function App() {
   };
 
   const handleRejectPreview = async () => {
+    const wasReplace = Boolean(preview?.existing_playlist);
+    const plName = preview?.name ?? playlistName;
     if (preview) {
       await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
     }
@@ -318,7 +354,9 @@ export function App() {
     setModalError(null);
     setStatusMessage({
       kind: "warning",
-      text: "Preview rejected. No playlist files were written to disk.",
+      text: wasReplace
+        ? `Existing playlist replacement cancelled. Existing playlist '${plName}' was preserved unchanged.`
+        : "New playlist creation cancelled. No files were written.",
     });
   };
 
@@ -337,14 +375,25 @@ export function App() {
         rootPath,
         name: preview.name,
         trackIds: preview.tracks.map((t) => t.track_id),
+        storageMode: preview.storage_mode,
+        includeM3u8: preview.include_m3u8,
         approved: true,
         allowReplace: preview.existing_playlist ? confirmReplace : false,
       });
+      const wasReplace = preview.existing_playlist;
       setPreview(null);
       setConfirmReplace(false);
+      let successText: string;
+      if (wasReplace) {
+        successText = `Playlist '${res.playlist.name}' was successfully replaced.`;
+      } else if (res.storage_mode === "physical_folder") {
+        successText = `Playlist '${res.playlist.name}' was successfully copied to ${res.playlist.rel_path} (${res.track_count} track(s)).`;
+      } else {
+        successText = `Saved ${res.playlist.rel_path} with ${res.track_count} track(s).`;
+      }
       setStatusMessage({
         kind: "success",
-        text: `Saved ${res.playlist.rel_path} with ${res.track_count} track(s).`,
+        text: successText,
       });
       const playlistsRes = await window.musictrail.getPlaylists(rootPath);
       setSavedPlaylists(playlistsRes.playlists);
@@ -355,7 +404,8 @@ export function App() {
       setOpenedPlaylist(detail);
       setActiveSection("playlists");
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : "Failed to save playlist.");
+      const msg = err instanceof Error ? err.message : "Unknown error";
+      setModalError(`Playlist creation failed: ${msg}`);
     } finally {
       setCreatingPlaylist(false);
     }
@@ -460,12 +510,53 @@ export function App() {
     commandSeq.current += 1;
     setAiProvider(nextProvider);
     setAiModel(llmStatus?.providers[nextProvider]?.default_model ?? "");
+    setAvailableModels([]);
+    setModelsError(null);
     setAiTesting(false);
     setAiSubmitting(false);
     setAiConnectionStatus("untested");
     setAiTestMessage(null);
     setAiError(null);
     setAiDecision(null);
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelsError(null);
+    try {
+      const res = await window.musictrail.getLlmModels(aiProvider);
+      setAvailableModels(res.models);
+    } catch (err) {
+      setModelsError(
+        err instanceof Error ? err.message : "Failed to fetch provider models."
+      );
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleSaveAiPreferences = async () => {
+    setSavingPrefs(true);
+    setAiTestMessage(null);
+    try {
+      const res = await window.musictrail.saveLlmPreferences({
+        provider: aiProvider,
+        model: aiModel,
+      });
+      const freshStatus = await window.musictrail.getLlmStatus();
+      setLlmStatus(freshStatus);
+      setAiTestMessage({
+        kind: "success",
+        text: `Saved preferences: ${res.provider.toUpperCase()} (${res.model || "default"}).`,
+      });
+    } catch (err) {
+      setAiTestMessage({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to save preferences.",
+      });
+    } finally {
+      setSavingPrefs(false);
+    }
   };
 
   const handleModelChange = (nextModel: string) => {
@@ -856,10 +947,16 @@ export function App() {
                 llmStatus={llmStatus}
                 provider={aiProvider}
                 model={aiModel}
+                availableModels={availableModels}
+                fetchingModels={fetchingModels}
+                modelsError={modelsError}
                 testing={aiTesting}
+                savingPrefs={savingPrefs}
                 testMessage={aiTestMessage}
                 onProviderChange={handleProviderChange}
                 onModelChange={handleModelChange}
+                onFetchModels={() => void handleFetchModels()}
+                onSavePreferences={() => void handleSaveAiPreferences()}
                 onTestConnection={() => void handleTestAiConnection()}
               />
             </>
@@ -871,6 +968,8 @@ export function App() {
         <PlaylistPreviewModal
           preview={preview}
           editableName={modalPlaylistName}
+          storageMode={storageMode}
+          includeM3u8={includeM3u8}
           confirmReplace={confirmReplace}
           creating={creatingPlaylist}
           validationError={modalError}
@@ -878,6 +977,8 @@ export function App() {
             setModalPlaylistName(next);
             setPlaylistName(next);
           }}
+          onStorageModeChange={(mode) => void handleStorageModeChange(mode)}
+          onIncludeM3u8Change={(checked) => void handleIncludeM3u8Change(checked)}
           onRefreshPreview={() => void requestPlaylistPreview(modalPlaylistName)}
           onRemoveTrack={(id) => void handleRemoveTrackFromModal(id)}
           onConfirmReplaceChange={setConfirmReplace}

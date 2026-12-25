@@ -90,6 +90,8 @@ contextBridge.exposeInMainWorld("musictrail", {
     name: string;
     trackIds: string[];
     targetCount?: number;
+    storageMode?: "reference" | "physical_folder";
+    includeM3u8?: boolean;
     allowReplace?: boolean;
   }): Promise<PlaylistPreview> =>
     ipcRenderer.invoke("musictrail:previewPlaylist", args),
@@ -102,11 +104,15 @@ contextBridge.exposeInMainWorld("musictrail", {
     rootPath: string;
     name: string;
     trackIds: string[];
+    storageMode?: "reference" | "physical_folder";
+    includeM3u8?: boolean;
     approved: boolean;
     allowReplace?: boolean;
   }): Promise<{
     playlist: SavedPlaylistSummary;
     proposal_id: string;
+    storage_mode: "reference" | "physical_folder";
+    operation_type: string;
     track_count: number;
     written_path: string;
   }> => ipcRenderer.invoke("musictrail:createPlaylist", args),
@@ -123,6 +129,10 @@ contextBridge.exposeInMainWorld("musictrail", {
     `musictrail-media://track/${encodeURIComponent(trackId)}`,
   getLlmStatus: (args?: { provider?: string; model?: string }) =>
     ipcRenderer.invoke("musictrail:getLlmStatus", args ?? {}),
+  getLlmModels: (provider?: string) =>
+    ipcRenderer.invoke("musictrail:getLlmModels", provider),
+  saveLlmPreferences: (args: { provider: "groq" | "nvidia"; model: string }) =>
+    ipcRenderer.invoke("musictrail:saveLlmPreferences", args),
   testLlmConnection: (args?: { provider?: string; model?: string }) =>
     ipcRenderer.invoke("musictrail:testLlmConnection", args ?? {}),
   submitLlmCommand: (args: {

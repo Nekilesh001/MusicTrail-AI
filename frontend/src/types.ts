@@ -25,10 +25,15 @@ export interface ScanSummary {
   duration_ms: number;
 }
 
+export type PlaylistStorageMode = "reference" | "physical_folder";
+
 export interface PlaylistPreview {
   proposal_id: string;
   name: string;
   target_rel_path: string;
+  storage_mode: PlaylistStorageMode;
+  include_m3u8: boolean;
+  estimated_bytes: number;
   operation_type: "create_playlist" | "replace_playlist";
   existing_playlist: boolean;
   allow_replace: boolean;
@@ -40,6 +45,12 @@ export interface PlaylistPreview {
   status: string;
   created_at: string;
   expires_at: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  owned_by: string;
+  is_chat_candidate: boolean;
 }
 
 export interface SavedPlaylistSummary {
@@ -126,6 +137,8 @@ export interface MusicTrailAPI {
     name: string;
     trackIds: string[];
     targetCount?: number;
+    storageMode?: PlaylistStorageMode;
+    includeM3u8?: boolean;
     allowReplace?: boolean;
   }) => Promise<PlaylistPreview>;
   rejectProposal: (
@@ -136,11 +149,15 @@ export interface MusicTrailAPI {
     rootPath: string;
     name: string;
     trackIds: string[];
+    storageMode?: PlaylistStorageMode;
+    includeM3u8?: boolean;
     approved: boolean;
     allowReplace?: boolean;
   }) => Promise<{
     playlist: SavedPlaylistSummary;
     proposal_id: string;
+    storage_mode: PlaylistStorageMode;
+    operation_type: string;
     track_count: number;
     written_path: string;
   }>;
@@ -156,6 +173,18 @@ export interface MusicTrailAPI {
     provider?: string;
     model?: string;
   }) => Promise<LLMStatus>;
+  getLlmModels: (provider?: LLMProviderName) => Promise<{
+    provider: LLMProviderName;
+    models: DiscoveredModel[];
+  }>;
+  saveLlmPreferences: (args: {
+    provider: LLMProviderName;
+    model: string;
+  }) => Promise<{
+    provider: LLMProviderName;
+    model: string;
+    saved: boolean;
+  }>;
   testLlmConnection: (args?: {
     provider?: string;
     model?: string;
