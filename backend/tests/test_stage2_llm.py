@@ -37,6 +37,12 @@ def _ok_envelope(content: str) -> httpx.Response:
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_from_local_dotenv(monkeypatch) -> None:
+    """Keep mocked unit tests isolated from any developer .env file on disk."""
+    monkeypatch.setattr("app.llm.provider_factory.load_local_dotenv", lambda *_a, **_kw: None)
+
+
 def test_provider_selection_and_no_silent_fallback(monkeypatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_test_secret")
