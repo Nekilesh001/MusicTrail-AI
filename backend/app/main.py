@@ -131,7 +131,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         provider: str | None = Query(default=None),
         model: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        return get_llm_status(provider_override=provider, model_override=model)
+        try:
+            return get_llm_status(provider_override=provider, model_override=model)
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     @app.post("/api/llm/test-connection", dependencies=[Depends(require_auth)])
     def llm_test_connection(payload: LLMTestConnectionRequest) -> dict[str, Any]:

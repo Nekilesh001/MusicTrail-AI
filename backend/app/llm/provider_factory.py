@@ -13,6 +13,8 @@ from .groq_provider import GroqProvider
 from .nvidia_provider import NvidiaProvider
 from .schemas import LLMConfigError, ProviderName
 
+SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"groq", "nvidia"})
+
 
 def load_local_dotenv(env_path: Path | None = None) -> None:
     """Load key=value pairs from .env into os.environ if not already set."""
@@ -35,15 +37,29 @@ def load_local_dotenv(env_path: Path | None = None) -> None:
             os.environ[key] = value
 
 
+def resolve_provider_name(provider_override: str | None = None) -> ProviderName:
+    """Validate and resolve the configured LLM provider without silent fallback."""
+    load_local_dotenv()
+    if provider_override is not None and provider_override.strip():
+        raw_provider = provider_override.strip().lower()
+    else:
+        env_provider = os.environ.get("LLM_PROVIDER", "").strip().lower()
+        raw_provider = env_provider or "groq"
+
+    if raw_provider not in SUPPORTED_PROVIDERS:
+        raise LLMConfigError(
+            f"Unsupported LLM provider '{raw_provider}'. Choose 'groq' or 'nvidia'."
+        )
+    return raw_provider  # type: ignore[return-value]
+
+
 def get_llm_status(
     *,
     provider_override: str | None = None,
     model_override: str | None = None,
 ) -> dict[str, Any]:
     """Return safe, secret-free LLM configuration status for the UI."""
-    load_local_dotenv()
-    raw_provider = (provider_override or os.environ.get("LLM_PROVIDER") or "groq").strip().lower()
-    active_provider: ProviderName = "nvidia" if raw_provider == "nvidia" else "groq"
+    active_provider = resolve_provider_name(provider_override)
 
     groq_key_configured = bool(os.environ.get("GROQ_API_KEY", "").strip())
     nvidia_key_configured = bool(os.environ.get("NVIDIA_API_KEY", "").strip())
@@ -85,14 +101,9 @@ def create_provider(
     http_client: httpx.Client | None = None,
 ) -> LLMProvider:
     """Instantiate the selected LLM provider without silently switching providers."""
-    load_local_dotenv()
-    raw_provider = (provider_override or os.environ.get("LLM_PROVIDER") or "groq").strip().lower()
-    if raw_provider not in {"groq", "nvidia"}:
-        raise LLMConfigError(
-            f"Unsupported LLM provider '{raw_provider}'. Choose 'groq' or 'nvidia'."
-        )
+    active_provider = resolve_provider_name(provider_override)
 
-    if raw_provider == "groq":
+    if active_provider == "groq":
         api_key = os.environ.get("GROQ_API_KEY", "")
         model = model_override if model_override is not None else os.environ.get("GROQ_MODEL", "")
         provider: LLMProvider = GroqProvider(

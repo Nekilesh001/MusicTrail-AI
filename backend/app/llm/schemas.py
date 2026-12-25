@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from ..playlists import validate_playlist_name
 
@@ -43,19 +51,6 @@ FILE_CHANGING_ACTIONS: frozenset[str] = frozenset(
     {
         "create_playlist",
         "organize_library",
-    }
-)
-
-FORBIDDEN_PARAM_KEYS: frozenset[str] = frozenset(
-    {
-        "code",
-        "command",
-        "shell",
-        "sql",
-        "script",
-        "exec",
-        "file_path",
-        "raw_path",
     }
 )
 
@@ -105,49 +100,141 @@ class LLMResponseError(LLMError):
         super().__init__(message, status_code=422)
 
 
+def _strip_non_empty(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("String parameter cannot be empty or whitespace.")
+    return cleaned
+
+
+class SearchLocalTracksParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artist: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    query: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    mood: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    language: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    album: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+
+    @field_validator("artist", "query", "mood", "language", "album")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class ListPlaylistsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CreatePlaylistParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    playlist_name: StrictStr = Field(..., min_length=1, max_length=120)
+    artist: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    mood: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    language: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+
+    @field_validator("playlist_name")
+    @classmethod
+    def check_playlist_name(cls, v: str) -> str:
+        return validate_playlist_name(v)
+
+    @field_validator("artist", "mood", "language")
+    @classmethod
+    def check_optional_strings(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class SearchOnlineMusicParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    artist: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+
+    @field_validator("query", "artist")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class FindSimilarMusicParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seed_track: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    artist: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+
+    @field_validator("seed_track", "artist")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class OrganizeLibraryParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy: Literal["artist", "language_artist", "playlist"] | None = None
+
+
+class RequestClarificationParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: StrictStr | None = Field(default=None, min_length=1, max_length=300)
+
+    @field_validator("question")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class UnsupportedRequestParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: StrictStr | None = Field(default=None, min_length=1, max_length=300)
+
+    @field_validator("reason")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
+    "search_local_tracks": SearchLocalTracksParams,
+    "list_playlists": ListPlaylistsParams,
+    "create_playlist": CreatePlaylistParams,
+    "search_online_music": SearchOnlineMusicParams,
+    "find_similar_music": FindSimilarMusicParams,
+    "organize_library": OrganizeLibraryParams,
+    "request_clarification": RequestClarificationParams,
+    "unsupported_request": UnsupportedRequestParams,
+}
+
+
 class StructuredDecision(BaseModel):
     """Validated structured action output from the LLM."""
 
     model_config = ConfigDict(extra="forbid")
 
-    user_intent: str = Field(..., min_length=1, max_length=300)
+    user_intent: StrictStr = Field(..., min_length=1, max_length=300)
     selected_action: ActionName
     parameters: dict[str, Any] = Field(default_factory=dict)
-    goal_description: str = Field(..., min_length=1, max_length=400)
-    target_count: int | None = Field(default=None, ge=1, le=500)
-    explanation: str = Field(..., min_length=1, max_length=500)
+    goal_description: StrictStr = Field(..., min_length=1, max_length=400)
+    target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+    explanation: StrictStr = Field(..., min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def validate_action_parameters(self) -> "StructuredDecision":
-        for key in self.parameters:
-            if key.lower() in FORBIDDEN_PARAM_KEYS:
-                raise ValueError(f"Disallowed parameter key from LLM: '{key}'")
+        param_model = ACTION_PARAM_MODELS.get(self.selected_action)
+        if param_model is None:
+            raise ValueError(f"Unsupported action: '{self.selected_action}'")
 
-        action = self.selected_action
-        params = self.parameters
-
-        if action == "create_playlist":
-            raw_name = params.get("playlist_name")
-            if not isinstance(raw_name, str) or not raw_name.strip():
-                raise ValueError("create_playlist requires a non-empty 'playlist_name' parameter.")
-            params["playlist_name"] = validate_playlist_name(raw_name)
-
-        elif action == "search_local_tracks":
-            allowed = {"artist", "query", "mood", "language", "album", "target_count"}
-            unknown = set(params.keys()) - allowed
-            if unknown:
-                raise ValueError(f"Unsupported parameters for search_local_tracks: {sorted(unknown)}")
-
-        elif action == "organize_library":
-            strategy = params.get("strategy")
-            if strategy is not None and strategy not in {"artist", "language_artist", "playlist"}:
-                raise ValueError("organize_library strategy must be 'artist', 'language_artist', or 'playlist'.")
-
-        elif action == "request_clarification":
-            question = params.get("question")
-            if question is not None and (not isinstance(question, str) or not question.strip()):
-                raise ValueError("request_clarification question must be a non-empty string.")
-
+        validated = param_model.model_validate(self.parameters)
+        self.parameters = validated.model_dump(exclude_none=True)
         return self
 
 
