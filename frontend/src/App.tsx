@@ -62,6 +62,8 @@ export function App() {
   const [aiSubmitting, setAiSubmitting] = useState<boolean>(false);
   const [aiDecision, setAiDecision] = useState<LLMDecisionPreview | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const testConnSeq = useRef<number>(0);
+  const commandSeq = useRef<number>(0);
 
   const invalidatePreview = useCallback(
     (reason?: string) => {
@@ -241,7 +243,7 @@ export function App() {
         targetCount,
       });
       if (requestId !== previewRequestSeq.current) {
-        void window.musictrail.rejectProposal(res.proposal_id).catch(() => {});
+        void window.musictrail.rejectProposal(res.proposal_id).catch(() => { });
         return;
       }
       setPreview(res);
@@ -258,7 +260,7 @@ export function App() {
 
   const handleRejectPreview = async () => {
     if (preview) {
-      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
     }
     setPreview(null);
     setConfirmReplace(false);
@@ -325,14 +327,32 @@ export function App() {
   };
 
   const handleProviderChange = (nextProvider: LLMProviderName) => {
+    testConnSeq.current += 1;
+    commandSeq.current += 1;
     setAiProvider(nextProvider);
     setAiModel(llmStatus?.providers[nextProvider]?.default_model ?? "");
+    setAiTesting(false);
+    setAiSubmitting(false);
     setAiConnectionStatus("untested");
     setAiTestMessage(null);
     setAiError(null);
+    setAiDecision(null);
+  };
+
+  const handleModelChange = (nextModel: string) => {
+    testConnSeq.current += 1;
+    commandSeq.current += 1;
+    setAiModel(nextModel);
+    setAiTesting(false);
+    setAiSubmitting(false);
+    setAiConnectionStatus("untested");
+    setAiTestMessage(null);
+    setAiError(null);
+    setAiDecision(null);
   };
 
   const handleTestAiConnection = async () => {
+    const reqId = ++testConnSeq.current;
     setAiTesting(true);
     setAiConnectionStatus("testing");
     setAiTestMessage(null);
@@ -341,24 +361,29 @@ export function App() {
         provider: aiProvider,
         model: aiModel || undefined,
       });
+      if (reqId !== testConnSeq.current) return;
       setAiConnectionStatus("connected");
       setAiTestMessage({
         kind: "success",
         text: `Connected to ${res.provider.toUpperCase()} (${res.model}).`,
       });
     } catch (err) {
+      if (reqId !== testConnSeq.current) return;
       setAiConnectionStatus("error");
       setAiTestMessage({
         kind: "error",
         text: err instanceof Error ? err.message : "Connection test failed.",
       });
     } finally {
-      setAiTesting(false);
+      if (reqId === testConnSeq.current) {
+        setAiTesting(false);
+      }
     }
   };
 
   const handleSubmitAiCommand = async () => {
     if (!aiCommand.trim()) return;
+    const reqId = ++commandSeq.current;
     setAiSubmitting(true);
     setAiError(null);
     setAiDecision(null);
@@ -369,15 +394,21 @@ export function App() {
         provider: aiProvider,
         model: aiModel || undefined,
       });
+      if (reqId !== commandSeq.current) return;
       setAiDecision(decision);
     } catch (err) {
+      if (reqId !== commandSeq.current) return;
       setAiError(err instanceof Error ? err.message : "Command analysis failed.");
     } finally {
-      setAiSubmitting(false);
+      if (reqId === commandSeq.current) {
+        setAiSubmitting(false);
+      }
     }
   };
 
   const handleClearAiCommand = () => {
+    commandSeq.current += 1;
+    setAiSubmitting(false);
     setAiCommand("");
     setAiDecision(null);
     setAiError(null);
@@ -474,7 +505,7 @@ export function App() {
             testing={aiTesting}
             testMessage={aiTestMessage}
             onProviderChange={handleProviderChange}
-            onModelChange={setAiModel}
+            onModelChange={handleModelChange}
             onTestConnection={() => void handleTestAiConnection()}
           />
         </aside>

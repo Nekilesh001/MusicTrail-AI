@@ -304,4 +304,87 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
       expect(screen.getByText(/Connected to GROQ/)).toBeInTheDocument()
     );
   });
+
+  it("resets connection status on provider or model change and discards stale async responses", async () => {
+    const api = createMockApi(false);
+    let resolveTestConn!: (val: {
+      ok: boolean;
+      provider: "groq" | "nvidia";
+      model: string;
+      sample_action: string;
+    }) => void;
+    api.testLlmConnection = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        provider: "groq",
+        model: "llama-3.3-70b-versatile",
+        sample_action: "list_playlists",
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveTestConn = resolve;
+          })
+      );
+
+    let resolveStaleCmd!: (val: Awaited<ReturnType<MusicTrailAPI["submitLlmCommand"]>>) => void;
+    api.submitLlmCommand = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleCmd = resolve;
+        })
+    );
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    // 1. Connect, then change Model ID -> connection status resets to untested (Key Configured)
+    fireEvent.click(screen.getByText("Test Connection"));
+    await waitFor(() => expect(screen.getByText("Connected")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Model ID"), {
+      target: { value: "llama-3.1-8b-instant" },
+    });
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(screen.getByText("Key Configured")).toBeInTheDocument();
+
+    // 2. Start slow connection test + slow command, then switch provider while both are in-flight
+    fireEvent.click(screen.getByText("Test Connection"));
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Find songs" },
+    });
+    fireEvent.click(screen.getByText("Submit Command"));
+
+    fireEvent.change(screen.getByLabelText("LLM Provider"), {
+      target: { value: "nvidia" },
+    });
+
+    // Resolve stale testConnection and stale submitLlmCommand after provider changed
+    resolveTestConn({
+      ok: true,
+      provider: "groq",
+      model: "llama-3.1-8b-instant",
+      sample_action: "list_playlists",
+    });
+    resolveStaleCmd({
+      provider: "groq",
+      model: "llama-3.1-8b-instant",
+      user_intent: "Find songs",
+      selected_action: "search_local_tracks",
+      parameters: {},
+      goal_description: "Find songs",
+      target_count: null,
+      explanation: "Stale result",
+      requires_human_approval: false,
+      action_status: "ready_for_preview",
+      is_implemented: true,
+    });
+
+    // Allow microtasks to flush and confirm stale UI updates did not apply
+    await waitFor(() => expect(screen.getByText("Provider: NVIDIA")).toBeInTheDocument());
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("decision-preview")).not.toBeInTheDocument();
+  });
 });
