@@ -36,5 +36,5 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
      - Serves local audio bytes by `track_id` only with HTTP `206 Partial Content` range support for seeking.
    - **LLM Decision Layer** (`app/llm/`):
      - Provider-independent interface (`GroqProvider`, `NvidiaProvider`) reading `.env` credentials server-side only, validating structured JSON decisions with Pydantic (`StructuredDecision`), and computing `requires_human_approval` in application code. See [docs/LLM_INTEGRATION.md](LLM_INTEGRATION.md).
-   - **Unified Input & State Contracts** (`app/input_contracts.py`):
-     - Normalizes `text`, `voice`, `bulk_text`, `txt_import`, and `csv_import` into `NormalizedCommand` and defines the shared `AgentConversationState` contract for Stage 3A+. External music sources sit behind decoupled provider adapters. See [docs/UNIFIED_INPUT_ARCHITECTURE.md](UNIFIED_INPUT_ARCHITECTURE.md).
+   - **Unified Input & State Contracts** (`app/input_contracts.py`) & **LangGraph Agent** (`app/agent_runner.py`):
+     - Normalizes `text`, `voice`, `bulk_text`, `txt_import`, and `csv_import` into `NormalizedCommand` and runs a bounded `StateGraph` loop (`decide` -> `execute` -> `evaluate`) with SQLite-persisted working memory (`agent_threads`) and verified playback acknowledgement (`/api/agent/playback-ack`). See [docs/AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md), [docs/LANGGRAPH_WORKFLOW.md](LANGGRAPH_WORKFLOW.md), and [docs/UNIFIED_INPUT_ARCHITECTURE.md](UNIFIED_INPUT_ARCHITECTURE.md).

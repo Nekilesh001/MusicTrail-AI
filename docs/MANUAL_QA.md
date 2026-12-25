@@ -18,6 +18,9 @@
 | **RT-12** | Open physical playlist folder | **PASS** | — |
 | **RT-13** | Playlist persistence | **PASS** | Both flat `.m3u8` and physical playlist folders persist across restart |
 | **RT-14** | AI settings accessibility | **PASS** | Added dynamic Groq/NVIDIA `/models` discovery & preference saving |
+| **RT-15** | AI command playback (`Play the first one`) | **Pending re-test** | Fixed with `playback_command.request_id`, explicit `audio.play()` promise + `/api/agent/playback-ack`; verified in Playwright E2E (`audio.paused === false`, `currentTime` advances) |
+| **RT-16** | Memory retrieval (`What was the last artist...`) | **Pending re-test** | Added `recall_memory`, chronological `search_history`, and 1-retry JSON error recovery |
+| **RT-17** | Insufficient results & mood ranking | **Pending re-test** | Added shortfall counts/options + metadata-assisted mood candidate ranking |
 
 ## Earlier Pre-Stabilization Findings (`MT-01` through `MT-11`)
 

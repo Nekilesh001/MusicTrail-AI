@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Stage 3A.2 (LangGraph Loop, Verified Playback & Memory Retrieval):**
+  - Replaced single-turn execution with a LangGraph `StateGraph` loop (`decide` -> `execute` -> `evaluate`, max 8 model decisions, 2 consecutive no-progress stop, cancellation) in `backend/app/agent_runner.py`.
+  - Added playback execution & acknowledgement (`playback_command.request_id`, `awaiting_playback_confirmation`, `POST /api/agent/playback-ack`, explicit `audio.play()` promise handling in `AudioPlayer.tsx`, plus `pause_playback`, `resume_playback`, `next_track`, `previous_track`).
+  - Separated chronological `search_history`, `artist_preferences`, `current_playback`, `recently_played`, `selected_tracks`, and `pending_goal` in `agent_threads`; added `recall_memory`, `get_search_history`, `get_recently_played`, `get_selection`, and `get_current_track`.
+  - Added insufficient-results tracking (`requested_count`, `matched_count`, `remaining_count`, `clarification_options`), metadata-assisted mood candidate ranking (`select_ranked_tracks` with strict `track_id` validation), and 1-retry LLM JSON error recovery in `backend/app/llm/base.py`.
+  - Added `docs/AGENT_ARCHITECTURE.md`, `docs/LANGGRAPH_WORKFLOW.md`, `backend/tests/test_stage3a_2_regressions.py`, and AI-command real `audio.currentTime` advancement E2E test in `frontend/e2e/desktop.spec.ts`.
+
+### Added (Earlier)
 - **Stage 3A (Actual Tool Execution, Working Memory & Conversational AI Assistant):**
   - Added `backend/app/agent_runner.py` (`run_agent_command`) and `POST /api/agent/run` connecting LLM structured decisions to real SQLite tool execution (`search_local_tracks`, `list_playlists`, `play_track`, `update_selection`, `create_playlist` proposal preparation).
   - Added `agent_threads` SQLite table in `backend/app/database.py` to persist `AgentConversationState` working memory across turns and restarts, supporting contextual follow-ups (`"Play the first one"`, `"Add these songs to my playlist"`, `"Remove the second song"`, `"Show me more songs by this artist"`).

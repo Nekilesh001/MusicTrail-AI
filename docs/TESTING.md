@@ -31,6 +31,13 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - Provider selection, no silent fallback, shared provider validation (`get_llm_status` & `create_provider` both reject unsupported providers), missing/invalid credentials, invalid model config, timeouts, HTTP 429 `Retry-After`, malformed JSON, unknown actions, strict per-action parameter validation (`list_playlists`, `search_local_tracks`, `create_playlist`, `organize_library`, etc.), and no auto-execution of file-changing actions.
 - Opt-in live provider test (`RUN_LIVE_LLM_TESTS=1`).
 
+### Stage 3A & 3A.2 Agent Tests (`backend/tests/test_stage3a_agent.py`, `test_stage3a_2_regressions.py`)
+- LangGraph `StateGraph` loop (`decide` -> `execute` -> `evaluate`), max 8 model decisions, 2 consecutive no-progress stop, cancellation.
+- Playback acknowledgement (`playing`, `paused`, `failed`, stale `request_id` rejection, false success prevention, repeated playback of same track).
+- Chronological `search_history` & `last_searched_artist` retrieval, insufficient results (`requested_count`, `matched_count`, `remaining_count`, `clarification_options`).
+- Provider-side JSON error recovery (`HTTP 400 json_validate_failed`) and malformed JSON 1-retry recovery.
+- Metadata-assisted mood candidate ranking with strict `track_id` validation.
+
 ### Desktop & Build Checks
 - `npm --prefix frontend test` (Vitest component tests)
 - `npm --prefix frontend run test:e2e` (Playwright Electron E2E: 10 generated WAV fixtures, scan, filter, play, seek at 25%/50%/90%, 1-song playlist reject/approve, conflict detection, responsive viewports, restart persistence)
