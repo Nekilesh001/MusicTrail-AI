@@ -37,7 +37,7 @@
 3. **Frontend TypeScript & production build** (`Set-Location frontend; npm run typecheck; npm run build`):
    - **Result:** Passed with 0 TypeScript errors and clean Vite + Electron CommonJS build.
 4. **Playwright Electron E2E** (`Set-Location frontend; npm run test:e2e`):
-   - **Result:** `1 passed (4.0s)` (`e2e/desktop.spec.ts`: 10 generated WAV fixtures + 1 unsupported `.m4a`, scan, filter, play, seek at 25%/50%/90%, 1-song playlist reject/approve, physical `.m3u8` check, conflict detection, responsive viewports 1280x720..1920x1080, restart & reopen).
+   - **Result:** `2 passed` (`e2e/desktop.spec.ts`: full playback/seeking/playlist/restart flow + 100-track library modal bounding-box/scrollability verification for 1, 5, 10, 50, and 100 tracks and Settings `Test Connection` visibility).
 
 ## Open Issues / Manual Verification
 

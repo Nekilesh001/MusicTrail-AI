@@ -186,3 +186,99 @@ test("Electron desktop E2E: scan, play, seek 25/50/90%, reject, approve, conflic
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+test("Electron desktop E2E: modal footer visible & scrollable for 1, 5, 10, 50, 100 tracks + Settings visible", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "musictrail-e2e-100-"));
+  const libRoot = path.join(tmpBase, "TempMusic100");
+  fs.mkdirSync(libRoot, { recursive: true });
+  for (let i = 1; i <= 100; i += 1) {
+    writePlayableWav(path.join(libRoot, "Bulk Artist", `Song ${String(i).padStart(3, "0")}.wav`), 1, 440);
+  }
+  const userDataDir = path.join(tmpBase, "userData");
+  const frontendDir = path.resolve(__dirname, "..");
+
+  const launchEnv: Record<string, string> = {
+    MUSICTRAIL_USE_DIST: "1",
+    MUSICTRAIL_USER_DATA_DIR: userDataDir,
+  };
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k !== "ELECTRON_RUN_AS_NODE" && typeof v === "string") {
+      launchEnv[k] = v;
+    }
+  }
+
+  const electronApp = await electron.launch({
+    args: ["."],
+    cwd: frontendDir,
+    env: launchEnv,
+  });
+
+  try {
+    const page = await electronApp.firstWindow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+
+    await electronApp.evaluate(({ dialog }, targetRoot) => {
+      dialog.showOpenDialog = async () => ({
+        canceled: false,
+        filePaths: [targetRoot],
+      });
+    }, libRoot);
+
+    await page.getByRole("button", { name: "Select Music Folder" }).first().click();
+    await expect(page.getByText("Tracks (100)")).toBeVisible({ timeout: 20000 });
+
+    // Verify Settings -> Test Connection is visible & clickable without clipping
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const testConnBtn = page.getByRole("button", { name: "Test Connection" });
+    await expect(testConnBtn).toBeVisible();
+    const testConnBox = await testConnBtn.boundingBox();
+    expect(testConnBox).not.toBeNull();
+    expect(testConnBox!.y + testConnBox!.height).toBeLessThanOrEqual(720);
+
+    // Return to My Library and test modal at 1, 5, 10, 50, 100 tracks
+    await page.getByRole("button", { name: "My Library", exact: true }).click();
+    let selectedSoFar = 0;
+    for (const targetCount of [1, 5, 10, 50, 100]) {
+      await page.evaluate(
+        ({ fromIdx, toIdx }) => {
+          const boxes = document.querySelectorAll<HTMLInputElement>(
+            'tbody input[type="checkbox"]'
+          );
+          for (let i = fromIdx; i < toIdx; i += 1) {
+            boxes[i]?.click();
+          }
+        },
+        { fromIdx: selectedSoFar, toIdx: targetCount }
+      );
+      selectedSoFar = targetCount;
+
+      await page.getByRole("button", { name: new RegExp(`Create Playlist \\(${targetCount}\\)`) }).click();
+      await expect(page.getByTestId("playlist-preview")).toBeVisible();
+
+      for (const btnName of ["Edit Selection", "Reject / Cancel", "Approve & Create .m3u8"]) {
+        const btn = page.getByRole("button", { name: btnName });
+        await expect(btn).toBeVisible();
+        const box = await btn.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.width).toBeGreaterThan(20);
+        expect(box!.height).toBeGreaterThan(20);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(720);
+      }
+
+      if (targetCount >= 10) {
+        const scrollInfo = await page.evaluate(() => {
+          const list = document.querySelector(".modal-track-list") as HTMLElement;
+          return { scrollHeight: list.scrollHeight, clientHeight: list.clientHeight };
+        });
+        expect(scrollInfo.scrollHeight).toBeGreaterThan(scrollInfo.clientHeight);
+      }
+
+      await page.getByRole("button", { name: "Reject / Cancel" }).click();
+      await expect(page.getByTestId("playlist-preview")).not.toBeVisible();
+    }
+  } finally {
+    await electronApp.close();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
