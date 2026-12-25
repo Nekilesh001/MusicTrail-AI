@@ -9,6 +9,7 @@ All cloud LLM calls go through a common abstract interface (`LLMProvider` in `ba
 - `GroqProvider` (`backend/app/llm/groq_provider.py`) targets Groq's OpenAI-compatible endpoint (`https://api.groq.com/openai/v1/chat/completions`).
 - `NvidiaProvider` (`backend/app/llm/nvidia_provider.py`) targets NVIDIA NIM's OpenAI-compatible endpoint (`https://integrate.api.nvidia.com/v1/chat/completions`).
 - `provider_factory.py` reads `.env` and environment variables server-side, selects the requested provider without silently falling back to another provider, and never exposes API keys to React or Electron's renderer.
+- `GET /api/llm/models` queries the selected provider's `/models` endpoint (e.g. `https://api.groq.com/openai/v1/models`) so users can discover models their account has access to, filter chat candidates, or enter a manual model ID fallback. Non-secret provider/model preferences can be saved in SQLite (`app_preferences`).
 
 ## 2. How an LLM Converts Text into Structured Actions
 

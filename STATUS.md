@@ -1,6 +1,6 @@
 # MusicTrail AI — Development Status
 
-**Current Stage:** Desktop Stabilization & UI Redesign (Complete — Awaiting Review)
+**Current Stage:** Manual QA Corrections & Playlist Storage Enhancements (Complete — Awaiting Review)
 **Active Branch:** `dev`
 **Last Updated:** 2026-12-25
 
@@ -13,7 +13,8 @@
 | Stage 1.1 | Overwrite protection, proposals, readiness fix, stale replacement & async preview fixes | Done |
 | Stage 2 | Command center and cloud model (Groq & NVIDIA provider adapter + structured decisions) | Done |
 | Stage 2.1 | Strict per-action Pydantic schemas, shared provider validator, connection reset & async guards | Done |
-| Stabilization | Playlist modal dialog, audio seeking fix, custom player, scanner report, sidebar UI & Electron E2E | Done (Awaiting Review) |
+| Stabilization | Playlist modal dialog, audio seeking fix, custom player, scanner report, sidebar UI & Electron E2E | Done |
+| QA & Storage | Physical playlist folder mode, storage mode proposal binding, clear messages & Groq/NVIDIA `/models` discovery | Done (Awaiting Review) |
 | Stage 3 | Actual agent, memory and pause/resume (LangGraph + SQLite checkpoints + Unified Input State) | Pending (Contracts Prepared) |
 | Stage 4 | Online discovery (MusicBrainz & ListenBrainz) | Pending |
 | Stage 5 | Licensed downloads (Jamendo) | Pending |
@@ -31,15 +32,14 @@
 ## Test Commands & Results
 
 1. **Backend pytest suite** (`$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m pytest backend\tests -v`):
-   - **Result:** `67 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
+   - **Result:** `71 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
 2. **Frontend Vitest suite** (`Set-Location frontend; npm test`):
-   - **Result:** `6 passed` (`src/App.test.tsx`).
+   - **Result:** `7 passed` (`src/App.test.tsx`).
 3. **Frontend TypeScript & production build** (`Set-Location frontend; npm run typecheck; npm run build`):
    - **Result:** Passed with 0 TypeScript errors and clean Vite + Electron CommonJS build.
 4. **Playwright Electron E2E** (`Set-Location frontend; npm run test:e2e`):
-   - **Result:** `2 passed` (`e2e/desktop.spec.ts`: full playback/seeking/playlist/restart flow + 100-track library modal bounding-box/scrollability verification for 1, 5, 10, 50, and 100 tracks and Settings `Test Connection` visibility).
+   - **Result:** `2 passed` (`e2e/desktop.spec.ts`).
 
 ## Open Issues / Manual Verification
 
-- Manual re-verification of `MT-01` through `MT-11` on Windows 11 (native OS folder dialog, physical Explorer folder open, Windows 125%/150% DPI scaling) is tracked in [docs/MANUAL_QA.md](docs/MANUAL_QA.md).
-- Live LLM provider verification remains for the project owner with `.env` credentials.
+- Manual re-verification of `RT-08` (clarified rejection messages), `RT-09` (duplicate conflict dialog), `RT-11` (physical playlist folder mode), and live Groq `/models` discovery + `openai/gpt-oss-20b` connection test on Windows 11 is tracked in [docs/MANUAL_QA.md](docs/MANUAL_QA.md).

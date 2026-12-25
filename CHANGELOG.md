@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
+### Added
+- **Playlist Storage Modes (`reference` & `physical_folder`):** Added physical playlist folder mode (`Playlists/<Name>/`) with disk-space preflight (`shutil.disk_usage`), duplicate filename resolution (`Track (2).wav`), SHA-256 copy integrity verification, staging rollback on failure, optional `.m3u8` inside folder, and scanner exclusion of `<root>/Playlists/` to prevent duplicate indexing.
+- **Dynamic Model Discovery & Preferences:** Added `GET /api/llm/models` (Groq/NVIDIA `/models` discovery distinguishing chat candidates from audio/moderation models), `POST /api/llm/preferences` (`app_preferences` SQLite table), searchable model selector, and manual model ID fallback in `AISettings.tsx`.
+- **Clarified Rejection & Replacement Messages:** Distinguished new playlist cancellation, existing replacement cancellation (preserving existing playlist), successful replacement, successful physical copy, and creation failure.
+
+### Fixed (Earlier)
 - **Desktop Stabilization & UI Redesign:**
   - Replaced clipped inline playlist preview with an accessible modal dialog (`PlaylistPreviewModal.tsx`) supporting 1+ songs, optional target count, editable name, track removal, conflict confirmation, and permanently visible action buttons.
   - Fixed Electron custom media protocol (`musictrail-media://`) `Range`/`206 Partial Content` forwarding and built a custom seekable `AudioPlayer.tsx` with play/pause, prev/next, elapsed/total time, draggable/click-to-seek bar, volume, mute, repeat, and shuffle.
