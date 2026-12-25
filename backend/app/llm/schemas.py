@@ -22,6 +22,8 @@ ActionName = Literal[
     "search_local_tracks",
     "list_playlists",
     "create_playlist",
+    "play_track",
+    "update_selection",
     "search_online_music",
     "find_similar_music",
     "organize_library",
@@ -34,6 +36,8 @@ IMPLEMENTED_ACTIONS: frozenset[str] = frozenset(
         "search_local_tracks",
         "list_playlists",
         "create_playlist",
+        "play_track",
+        "update_selection",
         "request_clarification",
         "unsupported_request",
     }
@@ -203,10 +207,32 @@ class UnsupportedRequestParams(BaseModel):
         return _strip_non_empty(v)
 
 
+class PlayTrackParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: StrictInt | None = Field(default=None, ge=1, le=500)
+    track_id: StrictStr | None = Field(default=None, min_length=8, max_length=64)
+    query: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("track_id", "query")
+    @classmethod
+    def check_non_empty(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class UpdateSelectionParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["add_all", "add_indices", "remove_indices", "clear"] = "add_all"
+    indices: list[StrictInt] = Field(default_factory=list, max_length=100)
+
+
 ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "search_local_tracks": SearchLocalTracksParams,
     "list_playlists": ListPlaylistsParams,
     "create_playlist": CreatePlaylistParams,
+    "play_track": PlayTrackParams,
+    "update_selection": UpdateSelectionParams,
     "search_online_music": SearchOnlineMusicParams,
     "find_similar_music": FindSimilarMusicParams,
     "organize_library": OrganizeLibraryParams,

@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from .agent_runner import run_agent_command
 from .config import Settings, get_settings
 from .llm.provider_factory import (
     create_provider,
@@ -120,6 +121,10 @@ class LLMCommandRequest(BaseModel):
     root_path: str | None = Field(default=None)
     provider: str | None = Field(default=None)
     model: str | None = Field(default=None)
+    thread_id: str = Field(default="default", min_length=1, max_length=100)
+    input_type: Literal["text", "voice", "bulk_text", "txt_import", "csv_import"] = Field(
+        default="text"
+    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -278,6 +283,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "provider": provider.provider_name,
             "model": provider.model,
         }
+
+    @app.post("/api/agent/run", dependencies=[Depends(require_auth)])
+    def agent_run(payload: LLMCommandRequest) -> dict[str, Any]:
+        saved_provider, saved_model = _resolve_saved_llm_defaults()
+        try:
+            provider = create_provider(
+                provider_override=payload.provider or saved_provider,
+                model_override=payload.model or saved_model,
+            )
+            return run_agent_command(
+                db_path=cfg.db_path,
+                provider=provider,
+                command=payload.command,
+                thread_id=payload.thread_id,
+                input_type=payload.input_type,
+                root_path=payload.root_path,
+            )
+        except LLMRateLimitError as exc:
+            headers = (
+                {"Retry-After": str(int(exc.retry_after_sec))}
+                if exc.retry_after_sec is not None
+                else None
+            )
+            raise HTTPException(status_code=429, detail=exc.message, headers=headers) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:

@@ -23,13 +23,16 @@ Allowed values for "selected_action":
 1. "search_local_tracks" — parameters: {"artist": str (optional), "query": str (optional), "mood": str (optional), "language": str (optional), "album": str (optional)}
 2. "list_playlists" — parameters: {}
 3. "create_playlist" — parameters: {"playlist_name": str (required), "artist": str (optional), "mood": str (optional), "language": str (optional)}
-4. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)} (planned for Stage 4)
-5. "find_similar_music" — parameters: {"seed_track": str (optional), "artist": str (optional)} (planned for Stage 4)
-6. "organize_library" — parameters: {"strategy": "artist" | "language_artist" | "playlist"} (planned for Stage 6)
-7. "request_clarification" — parameters: {"question": str}
-8. "unsupported_request" — parameters: {"reason": str}
+4. "play_track" — parameters: {"index": int (1-based index from last_search_results, optional), "track_id": str (optional), "query": str (optional)}
+5. "update_selection" — parameters: {"mode": "add_all" | "add_indices" | "remove_indices" | "clear", "indices": [int] (1-based indices, optional)}
+6. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)} (planned for Stage 4)
+7. "find_similar_music" — parameters: {"seed_track": str (optional), "artist": str (optional)} (planned for Stage 4)
+8. "organize_library" — parameters: {"strategy": "artist" | "language_artist" | "playlist"} (planned for Stage 6)
+9. "request_clarification" — parameters: {"question": str}
+10. "unsupported_request" — parameters: {"reason": str}
 
 Rules:
+- Use working_memory (last_search_results, last_artist, selected_tracks) to resolve follow-ups like "play the first one", "more songs by this artist", "add these songs to my playlist", or "remove the second song".
 - Never invent song titles, artist results, or claim an action has already executed.
 - Never include shell commands, SQL, code, or raw filesystem paths in parameters.
 - Output ONLY raw JSON (no markdown fences, no commentary).

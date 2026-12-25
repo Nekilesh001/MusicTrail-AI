@@ -91,6 +91,12 @@ def init_db(db_path: Path) -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS agent_threads (
+                thread_id TEXT PRIMARY KEY,
+                state_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_proposals_library_status
                 ON playlist_proposals (library_id, status);
             """
@@ -423,3 +429,36 @@ def get_preferences(conn: sqlite3.Connection) -> dict[str, str]:
     """Return all saved non-secret application preferences."""
     rows = conn.execute("SELECT key, value FROM app_preferences").fetchall()
     return {str(r["key"]): str(r["value"]) for r in rows}
+
+
+def save_agent_thread_state(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    state_dict: dict[str, Any],
+) -> None:
+    """Persist JSON-serializable agent working memory for a thread."""
+    conn.execute(
+        """
+        INSERT INTO agent_threads (thread_id, state_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(thread_id) DO UPDATE SET
+            state_json = excluded.state_json,
+            updated_at = excluded.updated_at
+        """,
+        (thread_id, json.dumps(state_dict), utc_now_iso()),
+    )
+    conn.commit()
+
+
+def load_agent_thread_state(
+    conn: sqlite3.Connection,
+    thread_id: str,
+) -> dict[str, Any] | None:
+    """Load persisted agent working memory for a thread, if it exists."""
+    row = conn.execute(
+        "SELECT state_json FROM agent_threads WHERE thread_id = ?",
+        (thread_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return json.loads(str(row["state_json"]))
