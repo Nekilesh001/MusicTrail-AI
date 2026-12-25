@@ -13,7 +13,12 @@ class NvidiaProvider(LLMProvider):
     provider_name = "nvidia"
     base_url = "https://integrate.api.nvidia.com/v1"
 
-    def _build_request_body(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    def _build_request_body(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        use_json_mode: bool = True,
+    ) -> dict[str, Any]:
         return {
             "model": self.model,
             "messages": messages,

@@ -13,11 +13,18 @@ class GroqProvider(LLMProvider):
     provider_name = "groq"
     base_url = "https://api.groq.com/openai/v1"
 
-    def _build_request_body(self, messages: list[dict[str, str]]) -> dict[str, Any]:
-        return {
+    def _build_request_body(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        use_json_mode: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": 0.0,
             "max_tokens": 512,
-            "response_format": {"type": "json_object"},
         }
+        if use_json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body

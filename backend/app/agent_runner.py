@@ -1,10 +1,13 @@
-"""Stage 3A agent tool execution engine with SQLite-persisted working memory."""
+"""Stage 3A.2 LangGraph StateGraph agent loop, working memory, and playback acknowledgement."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
+
+from langgraph.graph import END, StateGraph
 
 from .database import (
     get_connection,
@@ -21,11 +24,60 @@ from .llm.base import LLMProvider
 from .llm.schemas import StructuredDecision, compute_action_metadata
 from .playlists import discover_disk_playlists
 
+MAX_MODEL_DECISIONS = 8
+MAX_CONSECUTIVE_NO_PROGRESS = 2
 
-def _load_or_init_thread(
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class AgentGraphState(TypedDict):
+    thread_id: str
+    run_id: str
+    root_path: str | None
+    command: str
+    input_type: str
+    model_decisions_count: int
+    consecutive_no_progress: int
+    cancelled: bool
+    needs_followup_turn: bool
+    should_continue: bool
+    candidate_tracks: list[dict[str, Any]]
+    last_decision: dict[str, Any] | None
+    steps: list[dict[str, Any]]
+    assistant_message: str
+    tracks: list[dict[str, Any]]
+    playlists: list[dict[str, Any]]
+    playback_command: dict[str, Any] | None
+    playlist_proposal_request: dict[str, Any] | None
+    selected_track_ids: list[str]
+    requested_count: int | None
+    matched_count: int | None
+    remaining_count: int | None
+    goal_satisfied: bool
+    execution_status: str
+    clarification_options: list[str]
+    # Working memory persisted across turns
+    wm_state: dict[str, Any]
+    wm_last_results: list[dict[str, Any]]
+    wm_search_history: list[dict[str, Any]]
+    wm_recently_played: list[dict[str, Any]]
+    wm_current_playback: dict[str, Any]
+    wm_pending_goal: dict[str, Any] | None
+
+
+def _load_thread_memory(
     db_path: Path,
     thread_id: str,
-) -> tuple[AgentConversationState, list[dict[str, Any]]]:
+) -> tuple[
+    AgentConversationState,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+    dict[str, Any] | None,
+]:
     with get_connection(db_path) as conn:
         raw = load_agent_thread_state(conn, thread_id)
     if not raw:
@@ -34,20 +86,45 @@ def _load_or_init_thread(
             thread_id=thread_id,
             run_id=uuid.uuid4().hex[:12],
         )
-        return state, []
+        return (
+            state,
+            [],
+            [],
+            [],
+            {"state": "idle", "track_id": None, "title": None, "artist": None, "playback_request_id": None},
+            None,
+        )
 
     last_results = list(raw.pop("last_search_results", []))
+    search_history = list(raw.pop("search_history", []))
+    recently_played = list(raw.pop("recently_played", []))
+    current_playback = dict(
+        raw.pop(
+            "current_playback",
+            {"state": "idle", "track_id": None, "title": None, "artist": None, "playback_request_id": None},
+        )
+    )
+    pending_goal = raw.pop("pending_goal", None)
     state = AgentConversationState.model_validate(raw)
-    return state, last_results
+    return state, last_results, search_history, recently_played, current_playback, pending_goal
 
 
-def _save_thread(
+def _save_thread_memory(
     db_path: Path,
     state: AgentConversationState,
+    *,
     last_results: list[dict[str, Any]],
+    search_history: list[dict[str, Any]],
+    recently_played: list[dict[str, Any]],
+    current_playback: dict[str, Any],
+    pending_goal: dict[str, Any] | None,
 ) -> None:
     payload = state.model_dump()
     payload["last_search_results"] = last_results[:50]
+    payload["search_history"] = search_history[-50:]
+    payload["recently_played"] = recently_played[-50:]
+    payload["current_playback"] = current_playback
+    payload["pending_goal"] = pending_goal
     with get_connection(db_path) as conn:
         save_agent_thread_state(conn, state.thread_id, payload)
 
@@ -77,11 +154,585 @@ def _search_tracks_in_db(
         )
         tracks = query_tracks(conn, lib_id, artist=artist, search=search_term)
         if not tracks and artist:
-            # Fallback to substring search on artist/title/album
             tracks = query_tracks(conn, lib_id, search=artist)
 
     limit = target_count if target_count is not None else 50
     return tracks[:limit], None
+
+
+def _get_candidate_batch(
+    db_path: Path,
+    root_path: str | None,
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    if not root_path or not root_path.strip():
+        return []
+    resolved_root = str(Path(root_path).resolve())
+    with get_connection(db_path) as conn:
+        lib = get_library_by_root(conn, resolved_root)
+        if not lib:
+            return []
+        return query_tracks(conn, int(lib["id"]))[:limit]
+
+
+def _last_searched_artist(search_history: list[dict[str, Any]]) -> str | None:
+    for entry in reversed(search_history):
+        if entry.get("artist"):
+            return str(entry["artist"])
+    return None
+
+
+def _build_agent_graph(db_path: Path, provider: LLMProvider):
+    """Compile a LangGraph StateGraph for bounded iterative agent execution."""
+
+    def decide_node(gs: AgentGraphState) -> dict[str, Any]:
+        if gs["cancelled"]:
+            return {
+                "should_continue": False,
+                "execution_status": "cancelled",
+                "assistant_message": "Run cancelled.",
+            }
+        if gs["model_decisions_count"] >= MAX_MODEL_DECISIONS:
+            return {
+                "should_continue": False,
+                "execution_status": "stopped_max_decisions",
+                "assistant_message": "Stopped after reaching the maximum of 8 model decisions for this run.",
+            }
+        if gs["consecutive_no_progress"] >= MAX_CONSECUTIVE_NO_PROGRESS:
+            return {
+                "should_continue": False,
+                "execution_status": "stopped_no_progress",
+                "assistant_message": "Stopped after two consecutive steps made no further progress.",
+            }
+
+        lib_context: dict[str, Any] = {"library_scanned": False, "track_count": 0}
+        root_path = gs["root_path"]
+        if root_path and root_path.strip():
+            resolved_root = str(Path(root_path).resolve())
+            with get_connection(db_path) as conn:
+                lib = get_library_by_root(conn, resolved_root)
+                if lib:
+                    all_tracks = query_tracks(conn, int(lib["id"]))
+                    artists = list_artists(conn, int(lib["id"]))
+                    lib_context = {
+                        "library_scanned": True,
+                        "track_count": len(all_tracks),
+                        "sample_artists": artists[:15],
+                    }
+
+        wm_state = gs["wm_state"]
+        wm_summary = {
+            "last_searched_artist": _last_searched_artist(gs["wm_search_history"]),
+            "search_history": gs["wm_search_history"][-5:],
+            "artist_preferences": wm_state.get("artist_preferences", []),
+            "current_playback": gs["wm_current_playback"],
+            "recently_played": gs["wm_recently_played"][-5:],
+            "selected_track_count": len(wm_state.get("selected_tracks", [])),
+            "playlist_name": wm_state.get("playlist_name"),
+            "pending_goal": gs["wm_pending_goal"],
+            "last_search_results": [
+                {
+                    "index": idx + 1,
+                    "track_id": t["track_id"],
+                    "title": t["title"],
+                    "artist": t["artist"],
+                }
+                for idx, t in enumerate(gs["wm_last_results"][:10])
+            ],
+        }
+
+        context: dict[str, Any] = {
+            **lib_context,
+            "working_memory": wm_summary,
+            "previous_steps": [
+                {"iteration": s["iteration"], "tool": s["tool"], "outcome": s["outcome"]}
+                for s in gs["steps"]
+            ],
+        }
+        if gs["candidate_tracks"]:
+            context["candidate_tracks"] = [
+                {
+                    "track_id": t["track_id"],
+                    "title": t["title"],
+                    "artist": t["artist"],
+                    "album": t["album"],
+                    "fmt": t["fmt"],
+                }
+                for t in gs["candidate_tracks"]
+            ]
+
+        remaining_budget = max(1, MAX_MODEL_DECISIONS - gs["model_decisions_count"])
+        max_attempts = min(2, remaining_budget)
+        decision, attempts_used = provider.decide_action_with_recovery(
+            gs["command"],
+            context=context,
+            max_attempts=max_attempts,
+        )
+
+        return {
+            "model_decisions_count": gs["model_decisions_count"] + attempts_used,
+            "last_decision": decision.model_dump(),
+            "needs_followup_turn": False,
+        }
+
+    def execute_node(gs: AgentGraphState) -> dict[str, Any]:
+        raw_dec = gs["last_decision"]
+        if not raw_dec:
+            return {"needs_followup_turn": False, "execution_status": "error"}
+
+        decision = StructuredDecision.model_validate(raw_dec)
+        meta = compute_action_metadata(decision)
+        action = decision.selected_action
+        params = decision.parameters
+        iter_num = len(gs["steps"]) + 1
+
+        wm_state = dict(gs["wm_state"])
+        wm_state["current_goal"] = decision.goal_description
+        last_results = list(gs["wm_last_results"])
+        search_history = list(gs["wm_search_history"])
+        recently_played = list(gs["wm_recently_played"])
+        current_playback = dict(gs["wm_current_playback"])
+        pending_goal = gs["wm_pending_goal"]
+
+        matched_tracks = list(gs["tracks"])
+        found_playlists = list(gs["playlists"])
+        playback_cmd = gs["playback_command"]
+        proposal_req = gs["playlist_proposal_request"]
+        candidate_tracks = list(gs["candidate_tracks"])
+
+        requested_count = decision.target_count or gs["requested_count"]
+        matched_count = gs["matched_count"]
+        remaining_count = gs["remaining_count"]
+        goal_satisfied = False
+        execution_status = "completed"
+        assistant_message = decision.explanation
+        clarification_options: list[str] = []
+        needs_followup_turn = False
+        made_progress = False
+        step_outcome = "Completed"
+        result_count = 0
+
+        if action == "search_local_tracks":
+            found, err = _search_tracks_in_db(
+                db_path, gs["root_path"], params, decision.target_count
+            )
+            if err:
+                execution_status = "blocked"
+                step_outcome = err
+                assistant_message = err
+            else:
+                # If mood/descriptive query yielded 0 literal matches, gather candidate batch for LLM ranking
+                is_mood_or_vibe = bool(params.get("mood") or (params.get("query") and not params.get("artist")))
+                if (
+                    len(found) == 0
+                    and is_mood_or_vibe
+                    and not gs["candidate_tracks"]
+                    and gs["model_decisions_count"] < MAX_MODEL_DECISIONS
+                ):
+                    batch = _get_candidate_batch(db_path, gs["root_path"], limit=40)
+                    if batch:
+                        candidate_tracks = batch
+                        needs_followup_turn = True
+                        made_progress = True
+                        execution_status = "ranking_candidates"
+                        step_outcome = f"Retrieved {len(batch)} candidate track(s) for metadata-assisted mood ranking."
+                        result_count = len(batch)
+                    else:
+                        matched_tracks = []
+                        matched_count = 0
+                        step_outcome = "No tracks in library to evaluate for mood."
+                        assistant_message = "Your scanned music library has no tracks to match."
+                else:
+                    matched_tracks = found
+                    last_results = found
+                    result_count = len(found)
+                    matched_count = result_count
+                    made_progress = result_count > 0
+                    search_history.append(
+                        {
+                            "artist": params.get("artist"),
+                            "query": params.get("query"),
+                            "mood": params.get("mood"),
+                            "matched_count": result_count,
+                            "timestamp": _utc_now(),
+                        }
+                    )
+
+                    if requested_count is not None:
+                        remaining_count = max(0, requested_count - result_count)
+                        goal_satisfied = result_count >= requested_count
+                    else:
+                        remaining_count = 0
+                        goal_satisfied = result_count > 0
+
+                    if result_count == 0:
+                        execution_status = "insufficient_results"
+                        step_outcome = "Found 0 matching tracks in local library."
+                        assistant_message = "No matching tracks were found in your scanned local library."
+                        clarification_options = [
+                            "Change search criteria",
+                            "Cancel the request",
+                        ]
+                    elif requested_count is not None and result_count < requested_count:
+                        execution_status = "insufficient_results"
+                        step_outcome = f"Found {result_count} of {requested_count} requested track(s) ({remaining_count} short)."
+                        assistant_message = (
+                            f"Found {result_count} matching track(s), which is {remaining_count} short of "
+                            f"your requested {requested_count}. Would you like to accept these results, "
+                            "change search criteria, or cancel?"
+                        )
+                        clarification_options = [
+                            "Accept available results",
+                            "Change search criteria",
+                            "Include similar artists (when online discovery is available)",
+                            "Cancel the request",
+                        ]
+                        pending_goal = {
+                            "goal": decision.goal_description,
+                            "requested_count": requested_count,
+                            "matched_count": result_count,
+                            "remaining_count": remaining_count,
+                            "status": "insufficient_results",
+                        }
+                    else:
+                        step_outcome = f"Found {result_count} matching track(s) in local library."
+                        assistant_message = f"Found {result_count} matching track(s) in your local library."
+                        pending_goal = None
+
+        elif action == "select_ranked_tracks":
+            valid_by_id = {str(t["track_id"]): t for t in gs["candidate_tracks"]}
+            requested_ids = [str(tid) for tid in params.get("track_ids", [])]
+            validated_tracks = [valid_by_id[tid] for tid in requested_ids if tid in valid_by_id]
+            rejected_ids = [tid for tid in requested_ids if tid not in valid_by_id]
+
+            if decision.target_count:
+                validated_tracks = validated_tracks[: decision.target_count]
+
+            matched_tracks = validated_tracks
+            last_results = validated_tracks
+            candidate_tracks = []
+            result_count = len(validated_tracks)
+            matched_count = result_count
+            made_progress = result_count > 0
+            search_history.append(
+                {
+                    "artist": None,
+                    "query": gs["command"],
+                    "mood": params.get("inferred_mood"),
+                    "matched_count": result_count,
+                    "timestamp": _utc_now(),
+                }
+            )
+            if requested_count is not None:
+                remaining_count = max(0, requested_count - result_count)
+                goal_satisfied = result_count >= requested_count
+            else:
+                goal_satisfied = result_count > 0
+
+            mood_label = params.get("inferred_mood") or "requested mood"
+            if result_count == 0:
+                execution_status = "insufficient_results"
+                step_outcome = "No candidate tracks matched the requested mood based on available metadata."
+                assistant_message = (
+                    "Your library metadata (titles, artists, albums) did not have enough information "
+                    f"to confidently match '{mood_label}'."
+                )
+            else:
+                note = f" (ignored {len(rejected_ids)} unverified ID(s))" if rejected_ids else ""
+                step_outcome = f"Ranked {result_count} verified track(s) for inferred mood '{mood_label}'{note}."
+                assistant_message = (
+                    f"Selected {result_count} track(s) from your library based on metadata "
+                    f"(inferred mood: {mood_label}; audio mood tags are not verified)."
+                )
+
+        elif action in {"recall_memory", "get_search_history", "get_recently_played", "get_selection", "get_current_track"}:
+            made_progress = True
+            goal_satisfied = True
+            topic = params.get("topic", "all") if action == "recall_memory" else action
+            if action == "get_search_history" or (action == "recall_memory" and topic in {"last_artist", "search_history"}):
+                last_artist = _last_searched_artist(search_history)
+                result_count = len(search_history)
+                if topic == "last_artist":
+                    assistant_message = (
+                        f"The last artist you searched for was {last_artist}."
+                        if last_artist
+                        else "You have not searched for any artist in this conversation yet."
+                    )
+                    step_outcome = f"Recalled last searched artist: {last_artist or 'none'}."
+                else:
+                    artists_seq = [e["artist"] for e in search_history if e.get("artist")]
+                    assistant_message = (
+                        f"Recent artist searches: {', '.join(artists_seq[-10:])}."
+                        if artists_seq
+                        else "No search history recorded yet."
+                    )
+                    step_outcome = f"Retrieved {len(search_history)} search history entry(ies)."
+            elif action == "get_recently_played" or (action == "recall_memory" and topic == "recently_played"):
+                result_count = len(recently_played)
+                if recently_played:
+                    recent_titles = [f"{r['title']} ({r['artist']})" for r in recently_played[-5:]]
+                    assistant_message = f"Recently played: {', '.join(recent_titles)}."
+                else:
+                    assistant_message = "No tracks have been confirmed as played in this session yet."
+                step_outcome = f"Retrieved {result_count} recently played track(s)."
+            elif action == "get_selection" or (action == "recall_memory" and topic == "selection"):
+                sel = wm_state.get("selected_tracks", [])
+                result_count = len(sel)
+                assistant_message = f"You currently have {result_count} track(s) selected for a playlist."
+                step_outcome = f"Retrieved {result_count} selected track(s)."
+            elif action == "get_current_track" or (action == "recall_memory" and topic == "current_track"):
+                if current_playback.get("track_id"):
+                    assistant_message = (
+                        f"Current track: '{current_playback['title']}' by {current_playback['artist']} "
+                        f"(state: {current_playback['state']})."
+                    )
+                    result_count = 1
+                else:
+                    assistant_message = "No track is currently loaded in the player."
+                step_outcome = f"Checked player state: {current_playback.get('state', 'idle')}."
+            else:
+                last_artist = _last_searched_artist(search_history)
+                sel_count = len(wm_state.get("selected_tracks", []))
+                assistant_message = (
+                    f"Last searched artist: {last_artist or 'none'}. "
+                    f"Selected tracks: {sel_count}. "
+                    f"Player state: {current_playback.get('state', 'idle')}."
+                )
+                step_outcome = "Recalled working memory summary."
+
+        elif action == "play_track":
+            chosen: dict[str, Any] | None = None
+            if params.get("index") is not None:
+                idx = int(params["index"]) - 1
+                if 0 <= idx < len(last_results):
+                    chosen = last_results[idx]
+            elif params.get("track_id"):
+                with get_connection(db_path) as conn:
+                    chosen = get_track_with_library(conn, str(params["track_id"]))
+            elif params.get("query") and gs["root_path"]:
+                found, _ = _search_tracks_in_db(db_path, gs["root_path"], {"query": params["query"]}, 1)
+                chosen = found[0] if found else None
+
+            if chosen:
+                req_id = uuid.uuid4().hex
+                playback_cmd = {
+                    "request_id": req_id,
+                    "action": "play",
+                    "track": {
+                        "track_id": chosen["track_id"],
+                        "title": chosen["title"],
+                        "artist": chosen["artist"],
+                    },
+                }
+                current_playback = {
+                    "state": "awaiting_confirmation",
+                    "track_id": chosen["track_id"],
+                    "title": chosen["title"],
+                    "artist": chosen["artist"],
+                    "playback_request_id": req_id,
+                }
+                execution_status = "awaiting_playback_confirmation"
+                goal_satisfied = False  # Confirmed only via /api/agent/playback-ack!
+                made_progress = True
+                result_count = 1
+                step_outcome = f"Dispatched playback request for '{chosen['title']}' (awaiting audio confirmation)."
+                assistant_message = f"Starting playback of '{chosen['title']}' by {chosen['artist']}..."
+            else:
+                execution_status = "no_match"
+                step_outcome = "Requested track could not be resolved."
+                assistant_message = "I could not find that track in recent results or your library."
+
+        elif action in {"pause_playback", "resume_playback", "next_track", "previous_track"}:
+            action_map = {
+                "pause_playback": "pause",
+                "resume_playback": "resume",
+                "next_track": "next",
+                "previous_track": "previous",
+            }
+            req_id = uuid.uuid4().hex
+            playback_cmd = {
+                "request_id": req_id,
+                "action": action_map[action],
+                "track": None,
+            }
+            current_playback = {
+                **current_playback,
+                "state": "awaiting_confirmation",
+                "playback_request_id": req_id,
+            }
+            execution_status = "awaiting_playback_confirmation"
+            goal_satisfied = False
+            made_progress = True
+            step_outcome = f"Dispatched '{action_map[action]}' command (awaiting player confirmation)."
+            assistant_message = f"Requesting player to {action_map[action]}..."
+
+        elif action == "list_playlists":
+            if not gs["root_path"] or not gs["root_path"].strip():
+                execution_status = "blocked"
+                step_outcome = "No music folder selected."
+                assistant_message = "Select a music folder first to view saved playlists."
+            else:
+                resolved_root = str(Path(gs["root_path"]).resolve())
+                with get_connection(db_path) as conn:
+                    lib = get_library_by_root(conn, resolved_root)
+                    db_pls = list_playlists(conn, int(lib["id"])) if lib else []
+                disk_pls = discover_disk_playlists(resolved_root)
+                merged = {p["name"]: p for p in disk_pls}
+                for p in db_pls:
+                    merged[p["name"]] = p
+                found_playlists = list(merged.values())
+                result_count = len(found_playlists)
+                goal_satisfied = True
+                made_progress = True
+                step_outcome = f"Found {result_count} saved playlist(s)."
+                assistant_message = (
+                    f"You have {result_count} saved playlist(s) in this library."
+                    if found_playlists
+                    else "No saved playlists were found in this library yet."
+                )
+
+        elif action == "update_selection":
+            mode = params.get("mode", "add_all")
+            indices = [int(i) for i in params.get("indices", [])]
+            sel = list(wm_state.get("selected_tracks", []))
+            if mode == "clear":
+                sel = []
+            elif mode == "add_all":
+                for t in last_results:
+                    tid = str(t["track_id"])
+                    if tid not in sel:
+                        sel.append(tid)
+            elif mode == "add_indices":
+                for i in indices:
+                    if 1 <= i <= len(last_results):
+                        tid = str(last_results[i - 1]["track_id"])
+                        if tid not in sel:
+                            sel.append(tid)
+            elif mode == "remove_indices":
+                to_remove: set[str] = set()
+                for i in indices:
+                    if 1 <= i <= len(sel):
+                        to_remove.add(sel[i - 1])
+                    elif 1 <= i <= len(last_results):
+                        to_remove.add(str(last_results[i - 1]["track_id"]))
+                sel = [tid for tid in sel if tid not in to_remove]
+            wm_state["selected_tracks"] = sel
+            result_count = len(sel)
+            goal_satisfied = True
+            made_progress = True
+            step_outcome = f"Updated playlist selection ({result_count} track(s))."
+            assistant_message = f"Updated playlist selection ({result_count} track(s) selected)."
+
+        elif action == "create_playlist":
+            pl_name = str(params["playlist_name"])
+            wm_state["playlist_name"] = pl_name
+            candidate_ids = list(wm_state.get("selected_tracks", []))
+            if not candidate_ids and params.get("artist"):
+                found, _ = _search_tracks_in_db(
+                    db_path, gs["root_path"], {"artist": params["artist"]}, decision.target_count
+                )
+                candidate_ids = [str(t["track_id"]) for t in found]
+            elif not candidate_ids and last_results:
+                candidate_ids = [str(t["track_id"]) for t in last_results]
+
+            if candidate_ids:
+                proposal_req = {
+                    "name": pl_name,
+                    "track_ids": candidate_ids,
+                    "target_count": decision.target_count or len(candidate_ids),
+                }
+                execution_status = "awaiting_human_approval"
+                made_progress = True
+                result_count = len(candidate_ids)
+                step_outcome = f"Prepared proposal '{pl_name}' with {result_count} track(s) for human approval."
+                assistant_message = (
+                    f"Prepared a playlist proposal for '{pl_name}' with {result_count} track(s). "
+                    "Please review and approve it in the modal dialog."
+                )
+            else:
+                execution_status = "clarification_needed"
+                step_outcome = "No tracks selected for playlist creation."
+                assistant_message = (
+                    f"I'm ready to prepare '{pl_name}', but no tracks are selected yet. "
+                    "Search for songs or select tracks first."
+                )
+
+        elif not meta["is_implemented"]:
+            execution_status = "planned_not_implemented"
+            step_outcome = f"'{action}' is planned for a future stage and is not available yet."
+            assistant_message = (
+                f"'{action}' is planned for an upcoming stage and is not available yet. "
+                f"{decision.explanation}"
+            )
+        else:
+            execution_status = (
+                "clarification_needed" if action == "request_clarification" else "unsupported"
+            )
+            step_outcome = decision.explanation
+
+        new_step = {
+            "iteration": iter_num,
+            "tool": action,
+            "parameters": params,
+            "outcome": step_outcome,
+            "result_count": result_count,
+            "status": execution_status,
+            "goal_progress": "Satisfied" if goal_satisfied else execution_status,
+        }
+        next_no_progress = 0 if made_progress else gs["consecutive_no_progress"] + 1
+
+        return {
+            "wm_state": wm_state,
+            "wm_last_results": last_results,
+            "wm_search_history": search_history,
+            "wm_recently_played": recently_played,
+            "wm_current_playback": current_playback,
+            "wm_pending_goal": pending_goal,
+            "tracks": matched_tracks,
+            "playlists": found_playlists,
+            "playback_command": playback_cmd,
+            "playlist_proposal_request": proposal_req,
+            "selected_track_ids": list(wm_state.get("selected_tracks", [])),
+            "candidate_tracks": candidate_tracks,
+            "requested_count": requested_count,
+            "matched_count": matched_count,
+            "remaining_count": remaining_count,
+            "goal_satisfied": goal_satisfied,
+            "execution_status": execution_status,
+            "assistant_message": assistant_message,
+            "clarification_options": clarification_options,
+            "needs_followup_turn": needs_followup_turn,
+            "consecutive_no_progress": next_no_progress,
+            "steps": [*gs["steps"], new_step],
+        }
+
+    def evaluate_node(gs: AgentGraphState) -> dict[str, Any]:
+        can_continue = (
+            gs["needs_followup_turn"]
+            and not gs["cancelled"]
+            and gs["model_decisions_count"] < MAX_MODEL_DECISIONS
+            and gs["consecutive_no_progress"] < MAX_CONSECUTIVE_NO_PROGRESS
+        )
+        return {"should_continue": can_continue}
+
+    def route_after_decide(gs: AgentGraphState) -> str:
+        if gs["cancelled"] or gs["last_decision"] is None:
+            return END
+        return "execute"
+
+    def route_after_evaluate(gs: AgentGraphState) -> str:
+        return "decide" if gs["should_continue"] else END
+
+    builder = StateGraph(AgentGraphState)
+    builder.add_node("decide", decide_node)
+    builder.add_node("execute", execute_node)
+    builder.add_node("evaluate", evaluate_node)
+
+    builder.set_entry_point("decide")
+    builder.add_conditional_edges("decide", route_after_decide, {"execute": "execute", END: END})
+    builder.add_edge("execute", "evaluate")
+    builder.add_conditional_edges("evaluate", route_after_evaluate, {"decide": "decide", END: END})
+    return builder.compile()
 
 
 def run_agent_command(
@@ -92,254 +743,198 @@ def run_agent_command(
     thread_id: str = "default",
     input_type: InputType = "text",
     root_path: str | None = None,
+    cancelled: bool = False,
 ) -> dict[str, Any]:
-    """Normalize input, call LLM, validate action, execute supported tool, and update memory."""
+    """Run the LangGraph-controlled agent loop and persist working memory."""
     normalized = normalize_text_command(
         conversation_id=thread_id,
         thread_id=thread_id,
         text=command,
         input_type=input_type,
     )
-    state, last_results = _load_or_init_thread(db_path, thread_id)
+    (
+        state,
+        last_results,
+        search_history,
+        recently_played,
+        current_playback,
+        pending_goal,
+    ) = _load_thread_memory(db_path, thread_id)
+
     run_id = uuid.uuid4().hex[:12]
     state.run_id = run_id
     state.input_type = normalized.input_type
-    state.command_history.append(
-        {"input_type": normalized.input_type, "text": normalized.raw_text}
-    )
+    state.command_history.append({"input_type": normalized.input_type, "text": normalized.raw_text})
     state.command_history = state.command_history[-20:]
 
-    lib_context: dict[str, Any] = {"library_scanned": False, "track_count": 0}
-    if root_path and root_path.strip():
-        resolved_root = str(Path(root_path).resolve())
-        with get_connection(db_path) as conn:
-            lib = get_library_by_root(conn, resolved_root)
-            if lib:
-                all_tracks = query_tracks(conn, int(lib["id"]))
-                artists = list_artists(conn, int(lib["id"]))
-                lib_context = {
-                    "library_scanned": True,
-                    "track_count": len(all_tracks),
-                    "sample_artists": artists[:15],
-                }
-
-    working_memory_summary = {
-        "last_artist": state.artist_preferences[-1] if state.artist_preferences else None,
-        "selected_track_count": len(state.selected_tracks),
-        "playlist_name": state.playlist_name,
-        "last_search_results": [
-            {
-                "index": idx + 1,
-                "track_id": t["track_id"],
-                "title": t["title"],
-                "artist": t["artist"],
-            }
-            for idx, t in enumerate(last_results[:10])
-        ],
+    graph = _build_agent_graph(db_path, provider)
+    initial_gs: AgentGraphState = {
+        "thread_id": state.thread_id,
+        "run_id": run_id,
+        "root_path": root_path,
+        "command": normalized.raw_text,
+        "input_type": normalized.input_type,
+        "model_decisions_count": 0,
+        "consecutive_no_progress": 0,
+        "cancelled": cancelled,
+        "needs_followup_turn": False,
+        "should_continue": False,
+        "candidate_tracks": [],
+        "last_decision": None,
+        "steps": [],
+        "assistant_message": "",
+        "tracks": [],
+        "playlists": [],
+        "playback_command": None,
+        "playlist_proposal_request": None,
+        "selected_track_ids": list(state.selected_tracks),
+        "requested_count": None,
+        "matched_count": None,
+        "remaining_count": None,
+        "goal_satisfied": False,
+        "execution_status": "completed",
+        "clarification_options": [],
+        "wm_state": state.model_dump(),
+        "wm_last_results": last_results,
+        "wm_search_history": search_history,
+        "wm_recently_played": recently_played,
+        "wm_current_playback": current_playback,
+        "wm_pending_goal": pending_goal,
     }
 
-    decision: StructuredDecision = provider.decide_action(
-        normalized.raw_text,
-        context={**lib_context, "working_memory": working_memory_summary},
+    final_gs = graph.invoke(initial_gs)
+    updated_state = AgentConversationState.model_validate(final_gs["wm_state"])
+
+    _save_thread_memory(
+        db_path,
+        updated_state,
+        last_results=final_gs["wm_last_results"],
+        search_history=final_gs["wm_search_history"],
+        recently_played=final_gs["wm_recently_played"],
+        current_playback=final_gs["wm_current_playback"],
+        pending_goal=final_gs["wm_pending_goal"],
     )
-    meta = compute_action_metadata(decision)
-    action = decision.selected_action
-    params = decision.parameters
-    state.current_goal = decision.goal_description
 
-    iterations = 1
-    observations: list[dict[str, Any]] = []
-    matched_tracks: list[dict[str, Any]] = []
-    found_playlists: list[dict[str, Any]] = []
-    playback_track: dict[str, Any] | None = None
-    playlist_proposal_request: dict[str, Any] | None = None
-    goal_satisfied = False
-    execution_status = "completed"
-    assistant_message = decision.explanation
-
-    if action == "search_local_tracks":
-        matched_tracks, err = _search_tracks_in_db(
-            db_path, root_path, params, decision.target_count
-        )
-        if err:
-            execution_status = "blocked"
-            assistant_message = err
-            observations.append({"tool": action, "status": "blocked", "detail": err})
-        else:
-            last_results = matched_tracks
-            if params.get("artist") and params["artist"] not in state.artist_preferences:
-                state.artist_preferences.append(params["artist"])
-                state.artist_preferences = state.artist_preferences[-5:]
-            count = len(matched_tracks)
-            goal_satisfied = count > 0 and (
-                decision.target_count is None or count >= decision.target_count
-            )
-            observations.append(
-                {
-                    "tool": action,
-                    "status": "ok",
-                    "matched_count": count,
-                    "target_count": decision.target_count,
-                }
-            )
-            if count == 0:
-                assistant_message = "No matching tracks were found in your scanned local library."
-            elif decision.target_count and count < decision.target_count:
-                assistant_message = (
-                    f"Found {count} matching track(s) in your local library "
-                    f"(requested {decision.target_count})."
-                )
-            else:
-                assistant_message = f"Found {count} matching track(s) in your local library."
-
-    elif action == "list_playlists":
-        if not root_path or not root_path.strip():
-            execution_status = "blocked"
-            assistant_message = "Select a music folder first to view saved playlists."
-        else:
-            resolved_root = str(Path(root_path).resolve())
-            with get_connection(db_path) as conn:
-                lib = get_library_by_root(conn, resolved_root)
-                db_pls = list_playlists(conn, int(lib["id"])) if lib else []
-            disk_pls = discover_disk_playlists(resolved_root)
-            merged = {p["name"]: p for p in disk_pls}
-            for p in db_pls:
-                merged[p["name"]] = p
-            found_playlists = list(merged.values())
-            goal_satisfied = True
-            observations.append({"tool": action, "status": "ok", "playlist_count": len(found_playlists)})
-            assistant_message = (
-                f"You have {len(found_playlists)} saved playlist(s) in this library."
-                if found_playlists
-                else "No saved playlists were found in this library yet."
-            )
-
-    elif action == "play_track":
-        chosen: dict[str, Any] | None = None
-        if params.get("index") is not None:
-            idx = int(params["index"]) - 1
-            if 0 <= idx < len(last_results):
-                chosen = last_results[idx]
-        elif params.get("track_id"):
-            with get_connection(db_path) as conn:
-                chosen = get_track_with_library(conn, str(params["track_id"]))
-        elif params.get("query") and root_path:
-            found, _ = _search_tracks_in_db(db_path, root_path, {"query": params["query"]}, 1)
-            chosen = found[0] if found else None
-
-        if chosen:
-            playback_track = {
-                "track_id": chosen["track_id"],
-                "title": chosen["title"],
-                "artist": chosen["artist"],
-            }
-            goal_satisfied = True
-            observations.append({"tool": action, "status": "ok", "track_id": chosen["track_id"]})
-            assistant_message = f"Playing '{chosen['title']}' by {chosen['artist']}."
-        else:
-            execution_status = "no_match"
-            observations.append({"tool": action, "status": "no_match"})
-            assistant_message = "I could not find that track in the recent results or library."
-
-    elif action == "update_selection":
-        mode = params.get("mode", "add_all")
-        indices = [int(i) for i in params.get("indices", [])]
-        if mode == "clear":
-            state.selected_tracks = []
-        elif mode == "add_all":
-            for t in last_results:
-                tid = str(t["track_id"])
-                if tid not in state.selected_tracks:
-                    state.selected_tracks.append(tid)
-        elif mode == "add_indices":
-            for i in indices:
-                if 1 <= i <= len(last_results):
-                    tid = str(last_results[i - 1]["track_id"])
-                    if tid not in state.selected_tracks:
-                        state.selected_tracks.append(tid)
-        elif mode == "remove_indices":
-            to_remove: set[str] = set()
-            for i in indices:
-                if 1 <= i <= len(state.selected_tracks):
-                    to_remove.add(state.selected_tracks[i - 1])
-                elif 1 <= i <= len(last_results):
-                    to_remove.add(str(last_results[i - 1]["track_id"]))
-            state.selected_tracks = [tid for tid in state.selected_tracks if tid not in to_remove]
-
-        goal_satisfied = True
-        observations.append(
-            {"tool": action, "mode": mode, "selected_count": len(state.selected_tracks)}
-        )
-        assistant_message = f"Updated playlist selection ({len(state.selected_tracks)} track(s) selected)."
-
-    elif action == "create_playlist":
-        pl_name = str(params["playlist_name"])
-        state.playlist_name = pl_name
-        candidate_ids = list(state.selected_tracks)
-        if not candidate_ids and params.get("artist"):
-            found, _ = _search_tracks_in_db(
-                db_path, root_path, {"artist": params["artist"]}, decision.target_count
-            )
-            candidate_ids = [str(t["track_id"]) for t in found]
-        elif not candidate_ids and last_results:
-            candidate_ids = [str(t["track_id"]) for t in last_results]
-
-        if candidate_ids:
-            playlist_proposal_request = {
-                "name": pl_name,
-                "track_ids": candidate_ids,
-                "target_count": decision.target_count or len(candidate_ids),
-            }
-            execution_status = "awaiting_human_approval"
-            observations.append(
-                {
-                    "tool": action,
-                    "status": "awaiting_human_approval",
-                    "track_count": len(candidate_ids),
-                }
-            )
-            assistant_message = (
-                f"Prepared a playlist proposal for '{pl_name}' with {len(candidate_ids)} track(s). "
-                "Please review and approve it in the modal dialog."
-            )
-        else:
-            execution_status = "clarification_needed"
-            observations.append({"tool": action, "status": "no_tracks_selected"})
-            assistant_message = (
-                f"I'm ready to prepare '{pl_name}', but no tracks are selected yet. "
-                "Search for songs or select tracks first."
-            )
-
-    elif not meta["is_implemented"]:
-        execution_status = "planned_not_implemented"
-        observations.append({"tool": action, "status": "planned_not_implemented"})
-        assistant_message = (
-            f"'{action}' is planned for an upcoming stage and is not available yet. "
-            f"{decision.explanation}"
-        )
-
-    else:
-        execution_status = "clarification_needed" if action == "request_clarification" else "unsupported"
-        observations.append({"tool": action, "status": execution_status})
-
-    _save_thread(db_path, state, last_results)
+    last_dec = final_gs["last_decision"] or {
+        "user_intent": normalized.raw_text,
+        "selected_action": "unsupported_request",
+        "parameters": {},
+        "goal_description": normalized.raw_text,
+        "target_count": None,
+        "explanation": final_gs["assistant_message"],
+    }
+    meta = compute_action_metadata(StructuredDecision.model_validate(last_dec))
 
     return {
-        "thread_id": state.thread_id,
+        "thread_id": updated_state.thread_id,
         "run_id": run_id,
         "provider": provider.provider_name,
         "model": provider.model,
-        "assistant_message": assistant_message,
-        "tracks": matched_tracks,
-        "playlists": found_playlists,
-        "playback_track": playback_track,
-        "selected_track_ids": state.selected_tracks,
-        "playlist_proposal_request": playlist_proposal_request,
+        "assistant_message": final_gs["assistant_message"],
+        "tracks": final_gs["tracks"],
+        "playlists": final_gs["playlists"],
+        "playback_command": final_gs["playback_command"],
+        "selected_track_ids": final_gs["selected_track_ids"],
+        "playlist_proposal_request": final_gs["playlist_proposal_request"],
+        "clarification_options": final_gs["clarification_options"],
         "activity": {
             **meta,
-            "execution_status": execution_status,
-            "iterations": iterations,
-            "observations": observations,
-            "goal_satisfied": goal_satisfied,
+            "execution_status": final_gs["execution_status"],
+            "iterations": final_gs["model_decisions_count"],
+            "steps": final_gs["steps"],
+            "observations": [s["outcome"] for s in final_gs["steps"]],
+            "requested_count": final_gs["requested_count"],
+            "matched_count": final_gs["matched_count"],
+            "remaining_count": final_gs["remaining_count"],
+            "goal_satisfied": final_gs["goal_satisfied"],
         },
+    }
+
+
+def acknowledge_playback(
+    db_path: Path,
+    *,
+    thread_id: str,
+    request_id: str,
+    status: str,
+    track: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Confirm or fail a pending playback request and update working memory."""
+    (
+        state,
+        last_results,
+        search_history,
+        recently_played,
+        current_playback,
+        pending_goal,
+    ) = _load_thread_memory(db_path, thread_id)
+
+    expected_req = current_playback.get("playback_request_id")
+    if not expected_req or expected_req != request_id:
+        raise ValueError("Stale or unknown playback confirmation request ID.")
+
+    active_track = track or {
+        "track_id": current_playback.get("track_id"),
+        "title": current_playback.get("title"),
+        "artist": current_playback.get("artist"),
+    }
+
+    if status == "playing":
+        current_playback = {
+            **current_playback,
+            **active_track,
+            "state": "playing",
+            "playback_request_id": request_id,
+        }
+        if active_track.get("track_id"):
+            recently_played.append(
+                {
+                    "track_id": active_track["track_id"],
+                    "title": active_track.get("title", "Unknown"),
+                    "artist": active_track.get("artist", "Unknown Artist"),
+                    "played_at": _utc_now(),
+                }
+            )
+        goal_satisfied = True
+        execution_status = "completed"
+        message = (
+            f"Playing '{active_track.get('title')}' by {active_track.get('artist')}."
+            if active_track.get("title")
+            else "Playback confirmed."
+        )
+    elif status == "paused":
+        current_playback = {**current_playback, "state": "paused", "playback_request_id": request_id}
+        goal_satisfied = True
+        execution_status = "completed"
+        message = "Playback paused."
+    else:
+        current_playback = {
+            **current_playback,
+            "state": "error",
+            "playback_request_id": request_id,
+            "error": error or "Audio playback failed.",
+        }
+        goal_satisfied = False
+        execution_status = "playback_failed"
+        message = f"Playback failed: {error or 'Unable to play audio.'}"
+
+    _save_thread_memory(
+        db_path,
+        state,
+        last_results=last_results,
+        search_history=search_history,
+        recently_played=recently_played,
+        current_playback=current_playback,
+        pending_goal=pending_goal,
+    )
+
+    return {
+        "thread_id": thread_id,
+        "request_id": request_id,
+        "status": status,
+        "goal_satisfied": goal_satisfied,
+        "execution_status": execution_status,
+        "message": message,
+        "current_playback": current_playback,
     }

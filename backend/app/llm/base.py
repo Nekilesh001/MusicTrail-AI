@@ -29,7 +29,7 @@ def parse_structured_decision(raw_text: str) -> StructuredDecision:
     """Parse and strictly validate LLM output against StructuredDecision."""
     cleaned = raw_text.strip()
     if not cleaned:
-        raise LLMResponseError("LLM returned an empty response.")
+        raise LLMResponseError("LLM returned an empty response.", error_kind="malformed_json")
 
     if cleaned.startswith("```"):
         cleaned = CODE_FENCE_RE.sub("", cleaned).strip()
@@ -37,10 +37,16 @@ def parse_structured_decision(raw_text: str) -> StructuredDecision:
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
-        raise LLMResponseError(f"LLM returned malformed JSON: {exc.msg}") from exc
+        raise LLMResponseError(
+            f"LLM returned malformed JSON: {exc.msg}",
+            error_kind="malformed_json",
+        ) from exc
 
     if not isinstance(parsed, dict):
-        raise LLMResponseError("LLM output must be a JSON object.")
+        raise LLMResponseError(
+            "LLM output must be a JSON object.",
+            error_kind="malformed_json",
+        )
 
     try:
         return StructuredDecision.model_validate(parsed)
@@ -48,7 +54,10 @@ def parse_structured_decision(raw_text: str) -> StructuredDecision:
         first_err = exc.errors()[0] if exc.errors() else {"msg": str(exc)}
         loc = ".".join(str(p) for p in first_err.get("loc", []))
         msg = first_err.get("msg", "Invalid structured decision")
-        raise LLMResponseError(f"Invalid LLM structured output ({loc or 'schema'}): {msg}") from exc
+        raise LLMResponseError(
+            f"Invalid LLM structured output ({loc or 'schema'}): {msg}",
+            error_kind="validation_failure",
+        ) from exc
 
 
 def _parse_retry_after(headers: httpx.Headers) -> float | None:
@@ -161,17 +170,27 @@ class LLMProvider(ABC):
         return models
 
     @abstractmethod
-    def _build_request_body(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+    def _build_request_body(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        use_json_mode: bool = True,
+    ) -> dict[str, Any]:
         """Construct provider-specific chat completions payload."""
 
-    def _chat_completion(self, messages: list[dict[str, str]]) -> str:
+    def _chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        use_json_mode: bool = True,
+    ) -> str:
         self.validate_config()
         url = f"{self.base_url.rstrip('/')}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        payload = self._build_request_body(messages)
+        payload = self._build_request_body(messages, use_json_mode=use_json_mode)
 
         try:
             if self._http_client is not None:
@@ -206,11 +225,23 @@ class LLMProvider(ABC):
             )
         if resp.status_code in {400, 404}:
             detail = ""
+            err_code = ""
             try:
-                err_json = resp.json()
-                detail = str(err_json.get("error", {}).get("message", "")).strip()
+                err_obj = resp.json().get("error", {})
+                detail = str(err_obj.get("message", "")).strip()
+                err_code = str(err_obj.get("code", "")).strip().lower()
             except Exception:
                 detail = ""
+            detail_lower = detail.lower()
+            if resp.status_code == 400 and (
+                "json" in err_code
+                or "failed to validate json" in detail_lower
+                or "response_format" in detail_lower
+            ):
+                raise LLMResponseError(
+                    f"{self.provider_name.upper()} JSON generation failed: {detail or 'invalid JSON'}",
+                    error_kind="provider_json_failure",
+                )
             raise LLMConfigError(
                 f"{self.provider_name.upper()} rejected the request or model '{self.model}' (HTTP {resp.status_code})"
                 + (f": {detail}" if detail else ".")
@@ -226,11 +257,15 @@ class LLMProvider(ABC):
             content = data["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMResponseError(
-                f"{self.provider_name.upper()} returned an unexpected response envelope."
+                f"{self.provider_name.upper()} returned an unexpected response envelope.",
+                error_kind="malformed_json",
             ) from exc
 
         if not isinstance(content, str):
-            raise LLMResponseError(f"{self.provider_name.upper()} response content was not text.")
+            raise LLMResponseError(
+                f"{self.provider_name.upper()} response content was not text.",
+                error_kind="malformed_json",
+            )
         return content
 
     def decide_action(
@@ -239,9 +274,46 @@ class LLMProvider(ABC):
         context: dict[str, Any] | None = None,
     ) -> StructuredDecision:
         """Convert a natural-language command into a validated StructuredDecision."""
-        messages = build_decision_messages(command, context=context)
-        raw_content = self._chat_completion(messages)
-        return parse_structured_decision(raw_content)
+        decision, _attempts = self.decide_action_with_recovery(
+            command, context=context, max_attempts=1
+        )
+        return decision
+
+    def decide_action_with_recovery(
+        self,
+        command: str,
+        context: dict[str, Any] | None = None,
+        *,
+        max_attempts: int = 2,
+    ) -> tuple[StructuredDecision, int]:
+        """Convert command to StructuredDecision, retrying once on JSON/schema failure."""
+        base_messages = build_decision_messages(command, context=context)
+        attempts = 0
+        use_json_mode = True
+        messages = list(base_messages)
+
+        while attempts < max_attempts:
+            attempts += 1
+            try:
+                raw_content = self._chat_completion(messages, use_json_mode=use_json_mode)
+                return parse_structured_decision(raw_content), attempts
+            except LLMResponseError as exc:
+                if attempts >= max_attempts:
+                    raise
+                if exc.error_kind == "provider_json_failure":
+                    use_json_mode = False
+                messages = [
+                    *base_messages,
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your previous output could not be validated ({exc.message}). "
+                            "Respond ONLY with a single raw JSON object matching the exact schema."
+                        ),
+                    },
+                ]
+
+        raise LLMResponseError("LLM failed to produce a valid structured decision.")
 
     def test_connection(self) -> StructuredDecision:
         """Run a small structured action request to verify provider connectivity."""

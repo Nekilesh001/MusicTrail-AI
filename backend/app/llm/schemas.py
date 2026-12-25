@@ -23,7 +23,17 @@ ActionName = Literal[
     "list_playlists",
     "create_playlist",
     "play_track",
+    "pause_playback",
+    "resume_playback",
+    "next_track",
+    "previous_track",
+    "get_current_track",
+    "recall_memory",
+    "get_search_history",
+    "get_recently_played",
+    "get_selection",
     "update_selection",
+    "select_ranked_tracks",
     "search_online_music",
     "find_similar_music",
     "organize_library",
@@ -37,7 +47,17 @@ IMPLEMENTED_ACTIONS: frozenset[str] = frozenset(
         "list_playlists",
         "create_playlist",
         "play_track",
+        "pause_playback",
+        "resume_playback",
+        "next_track",
+        "previous_track",
+        "get_current_track",
+        "recall_memory",
+        "get_search_history",
+        "get_recently_played",
+        "get_selection",
         "update_selection",
+        "select_ranked_tracks",
         "request_clarification",
         "unsupported_request",
     }
@@ -100,8 +120,14 @@ class LLMTimeoutError(LLMError):
 class LLMResponseError(LLMError):
     """Provider returned malformed JSON, unknown action, or invalid parameters."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_kind: Literal["provider_json_failure", "malformed_json", "validation_failure"] = "validation_failure",
+    ) -> None:
         super().__init__(message, status_code=422)
+        self.error_kind = error_kind
 
 
 def _strip_non_empty(value: str | None) -> str | None:
@@ -227,12 +253,58 @@ class UpdateSelectionParams(BaseModel):
     indices: list[StrictInt] = Field(default_factory=list, max_length=100)
 
 
+class EmptyParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class HistoryLimitParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: StrictInt | None = Field(default=None, ge=1, le=50)
+
+
+class RecallMemoryParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    topic: Literal[
+        "last_artist",
+        "search_history",
+        "current_track",
+        "selection",
+        "recently_played",
+        "pending_goal",
+        "all",
+    ] = "all"
+
+
+class SelectRankedTracksParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    track_ids: list[StrictStr] = Field(default_factory=list, max_length=50)
+    inferred_mood: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("inferred_mood")
+    @classmethod
+    def check_mood(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
 ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "search_local_tracks": SearchLocalTracksParams,
     "list_playlists": ListPlaylistsParams,
     "create_playlist": CreatePlaylistParams,
     "play_track": PlayTrackParams,
+    "pause_playback": EmptyParams,
+    "resume_playback": EmptyParams,
+    "next_track": EmptyParams,
+    "previous_track": EmptyParams,
+    "get_current_track": EmptyParams,
+    "recall_memory": RecallMemoryParams,
+    "get_search_history": HistoryLimitParams,
+    "get_recently_played": HistoryLimitParams,
+    "get_selection": EmptyParams,
     "update_selection": UpdateSelectionParams,
+    "select_ranked_tracks": SelectRankedTracksParams,
     "search_online_music": SearchOnlineMusicParams,
     "find_similar_music": FindSimilarMusicParams,
     "organize_library": OrganizeLibraryParams,

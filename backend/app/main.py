@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .agent_runner import run_agent_command
+from .agent_runner import acknowledge_playback, run_agent_command
 from .config import Settings, get_settings
 from .llm.provider_factory import (
     create_provider,
@@ -104,6 +104,14 @@ class PlaylistCreateRequest(BaseModel):
     include_m3u8: bool = Field(default=True)
     approved: bool = Field(...)
     allow_replace: bool = Field(default=False)
+
+
+class PlaybackAckRequest(BaseModel):
+    thread_id: str = Field(default="default", min_length=1, max_length=100)
+    request_id: str = Field(..., min_length=1, max_length=100)
+    status: Literal["playing", "paused", "failed"]
+    track: dict[str, Any] | None = Field(default=None)
+    error: str | None = Field(default=None, max_length=300)
 
 
 class LLMPreferencesRequest(BaseModel):
@@ -311,6 +319,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/agent/playback-ack", dependencies=[Depends(require_auth)])
+    def agent_playback_ack(payload: PlaybackAckRequest) -> dict[str, Any]:
+        try:
+            return acknowledge_playback(
+                cfg.db_path,
+                thread_id=payload.thread_id,
+                request_id=payload.request_id,
+                status=payload.status,
+                track=payload.track,
+                error=payload.error,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:
