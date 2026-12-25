@@ -17,6 +17,7 @@ import type {
   DiscoveredModel,
   LLMProviderName,
   LLMStatus,
+  PlaybackCommand,
   PlaylistDetail,
   PlaylistPreview as PlaylistPreviewData,
   PlaylistStorageMode,
@@ -73,6 +74,8 @@ export function App() {
 
   // Playback state & queue
   const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
+  const [pendingPlaybackCommand, setPendingPlaybackCommand] =
+    useState<PlaybackCommand | null>(null);
   const [playQueue, setPlayQueue] = useState<CurrentTrack[]>([]);
   const [shuffle, setShuffle] = useState<boolean>(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
@@ -602,8 +605,8 @@ export function App() {
     }
   };
 
-  const handleSubmitAiCommand = async () => {
-    const trimmed = aiCommand.trim();
+  const handleSubmitAiCommand = async (overrideCommand?: string) => {
+    const trimmed = (overrideCommand ?? aiCommand).trim();
     if (!trimmed) return;
     const reqId = ++commandSeq.current;
     const userMsgId = `u-${Date.now()}-${reqId}`;
@@ -611,7 +614,7 @@ export function App() {
       ...prev,
       { id: userMsgId, role: "user", text: trimmed },
     ]);
-    setAiCommand("");
+    if (!overrideCommand) setAiCommand("");
     setAiSubmitting(true);
     setAiError(null);
     try {
@@ -625,20 +628,33 @@ export function App() {
       });
       if (reqId !== commandSeq.current) return;
 
+      const assistantMsgId = `a-${result.run_id}`;
       setAiMessages((prev) => [
         ...prev,
         {
-          id: `a-${result.run_id}`,
+          id: assistantMsgId,
           role: "assistant",
           text: result.assistant_message,
           result,
         },
       ]);
 
-      if (result.playback_track) {
-        startPlayback(result.playback_track, result.tracks.length > 0 ? result.tracks : [result.playback_track]);
+      if (result.playback_command) {
+        const cmd = result.playback_command;
+        if (cmd.action === "play" && cmd.track) {
+          setPlayQueue(result.tracks.length > 0 ? result.tracks : [cmd.track]);
+          setCurrentTrack(cmd.track);
+        } else if (cmd.action === "next") {
+          handleNextTrack();
+        } else if (cmd.action === "previous") {
+          handlePrevTrack();
+        }
+        setPendingPlaybackCommand(cmd);
       }
-      if (result.selected_track_ids.length > 0 || result.activity.selected_action === "update_selection") {
+      if (
+        result.selected_track_ids.length > 0 ||
+        result.activity.selected_action === "update_selection"
+      ) {
         setSelectedIds(new Set(result.selected_track_ids));
       }
       if (result.playlist_proposal_request) {
@@ -649,11 +665,53 @@ export function App() {
       }
     } catch (err) {
       if (reqId !== commandSeq.current) return;
-      setAiError(err instanceof Error ? err.message : "Command execution failed.");
+      const raw = err instanceof Error ? err.message : "Command execution failed.";
+      const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, "");
+      setAiError(cleaned);
     } finally {
       if (reqId === commandSeq.current) {
         setAiSubmitting(false);
       }
+    }
+  };
+
+  const handlePlaybackAck = async (ack: {
+    requestId: string;
+    status: "playing" | "paused" | "failed";
+    track?: CurrentTrack | null;
+    error?: string;
+  }) => {
+    setPendingPlaybackCommand((prev) =>
+      prev?.request_id === ack.requestId ? null : prev
+    );
+    try {
+      const ackRes = await window.musictrail.acknowledgePlayback({
+        threadId: agentThreadId,
+        requestId: ack.requestId,
+        status: ack.status,
+        track: ack.track ?? currentTrack,
+        error: ack.error,
+      });
+      setAiMessages((prev) =>
+        prev.map((m) => {
+          if (m.result?.playback_command?.request_id !== ack.requestId) return m;
+          return {
+            ...m,
+            text: ackRes.message,
+            result: {
+              ...m.result,
+              activity: {
+                ...m.result.activity,
+                execution_status: ackRes.execution_status,
+                goal_satisfied: ackRes.goal_satisfied,
+                observations: [...m.result.activity.observations, ackRes.message],
+              },
+            },
+          };
+        })
+      );
+    } catch {
+      // Ignore stale ack errors
     }
   };
 
@@ -947,7 +1005,7 @@ export function App() {
               selectedTrackIds={selectedIds}
               error={aiError}
               onCommandChange={setAiCommand}
-              onSubmit={() => void handleSubmitAiCommand()}
+              onSubmit={(overrideCmd) => void handleSubmitAiCommand(overrideCmd)}
               onClear={handleClearAiCommand}
               onPlayTrack={(track, queue) => startPlayback(track, queue)}
               onAddTrackToPlaylist={(trackId) => {
@@ -1040,6 +1098,7 @@ export function App() {
             ? window.musictrail.getTrackAudioUrl(currentTrack.track_id)
             : undefined
         }
+        pendingPlaybackCommand={pendingPlaybackCommand}
         hasPrev={playQueue.length > 1}
         hasNext={playQueue.length > 1}
         shuffle={shuffle}
@@ -1053,6 +1112,7 @@ export function App() {
             m === "off" ? "all" : m === "all" ? "one" : "off"
           )
         }
+        onPlaybackAck={(ack) => void handlePlaybackAck(ack)}
       />
     </div>
   );

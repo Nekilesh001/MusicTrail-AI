@@ -28,7 +28,7 @@ interface CommandCenterProps {
   selectedTrackIds: Set<string>;
   error: string | null;
   onCommandChange: (val: string) => void;
-  onSubmit: () => void;
+  onSubmit: (overrideCommand?: string) => void;
   onClear: () => void;
   onPlayTrack: (track: TrackItem, queue: TrackItem[]) => void;
   onAddTrackToPlaylist: (trackId: string) => void;
@@ -108,7 +108,8 @@ export function CommandCenter({
             <strong>Ask MusicTrail AI</strong>
             <div className="muted" style={{ marginTop: 4 }}>
               Try: &ldquo;Find me Arctic Monkeys songs&rdquo;, &ldquo;Play the first one&rdquo;,
-              &ldquo;Add these songs to my playlist&rdquo;, or &ldquo;Show my existing playlists&rdquo;.
+              &ldquo;What was the last artist I searched for?&rdquo;, or
+              &ldquo;Find five relaxing English songs&rdquo;.
             </div>
           </div>
         ) : (
@@ -126,6 +127,7 @@ export function CommandCenter({
             {messages.map((msg) => {
               const res = msg.result;
               const isExpanded = expandedActivityIds.has(msg.id);
+              const steps = res?.activity.steps ?? [];
               return (
                 <div
                   key={msg.id}
@@ -134,6 +136,8 @@ export function CommandCenter({
                     borderColor:
                       msg.role === "user"
                         ? "rgba(139, 92, 246, 0.4)"
+                        : res?.activity.execution_status === "playback_failed"
+                        ? "rgba(239, 68, 68, 0.5)"
                         : "var(--border)",
                     background:
                       msg.role === "user"
@@ -145,6 +149,49 @@ export function CommandCenter({
                     {msg.role === "user" ? "You" : "MusicTrail AI"}
                   </div>
                   <div style={{ fontSize: 13.5 }}>{msg.text}</div>
+
+                  {res?.activity.execution_status === "playback_failed" &&
+                    res.playback_command?.track && (
+                      <div className="button-row" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() =>
+                            onPlayTrack(
+                              {
+                                ...(res.playback_command!.track as TrackItem),
+                                library_id: 0,
+                                rel_path: "",
+                                album: "",
+                                duration_sec: 0,
+                                fmt: "",
+                                file_size: 0,
+                                mtime_ns: 0,
+                              },
+                              []
+                            )
+                          }
+                        >
+                          <Play size={13} />
+                          <span>Play Manually</span>
+                        </button>
+                      </div>
+                    )}
+
+                  {res && res.clarification_options.length > 0 && (
+                    <div className="button-row" style={{ marginTop: 8 }}>
+                      {res.clarification_options.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => onSubmit(opt)}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {res && res.tracks.length > 0 && (
                     <div
@@ -233,40 +280,62 @@ export function CommandCenter({
                         ) : (
                           <ChevronRight size={14} />
                         )}
-                        <span>Agent Activity ({res.activity.selected_action})</span>
+                        <span>
+                          Agent Activity ({res.activity.selected_action} •{" "}
+                          {res.activity.execution_status})
+                        </span>
                       </button>
 
                       {isExpanded && (
                         <div
                           className="banner"
-                          style={{ marginTop: 8, display: "grid", gap: 4 }}
+                          style={{ marginTop: 8, display: "grid", gap: 6 }}
                           data-testid="agent-activity-details"
                         >
                           <div>
-                            <span className="muted">Selected Action:</span>{" "}
-                            <code>{res.activity.selected_action}</code>
-                          </div>
-                          <div>
-                            <span className="muted">Parameters:</span>{" "}
-                            <code>{JSON.stringify(res.activity.parameters)}</code>
-                          </div>
-                          <div>
-                            <span className="muted">Execution Status:</span>{" "}
-                            <code>{res.activity.execution_status}</code>
-                          </div>
-                          <div>
-                            <span className="muted">Iterations:</span>{" "}
-                            {res.activity.iterations}
-                          </div>
-                          <div>
                             <span className="muted">Goal Progress:</span>{" "}
-                            {res.activity.goal_satisfied ? "Satisfied" : "Incomplete / Pending"}{" "}
-                            — {res.activity.goal_description}
+                            {res.activity.goal_satisfied ? "Satisfied" : "Pending / Unmet"}{" "}
+                            ({res.activity.iterations} model decision(s)) —{" "}
+                            {res.activity.goal_description}
                           </div>
-                          <div>
-                            <span className="muted">Observations:</span>{" "}
-                            <code>{JSON.stringify(res.activity.observations)}</code>
-                          </div>
+                          {res.activity.requested_count !== null && (
+                            <div className="muted">
+                              Requested: {res.activity.requested_count} • Matched:{" "}
+                              {res.activity.matched_count ?? 0} • Remaining:{" "}
+                              {res.activity.remaining_count ?? 0}
+                            </div>
+                          )}
+                          {steps.length > 0 ? (
+                            steps.map((step) => (
+                              <div
+                                key={`step-${step.iteration}-${step.tool}`}
+                                className="list-item"
+                                style={{ flexDirection: "column", alignItems: "flex-start" }}
+                              >
+                                <div>
+                                  <strong>
+                                    Step {step.iteration}: {step.tool}
+                                  </strong>{" "}
+                                  <span className="muted">
+                                    ({step.status}, {step.result_count} result(s))
+                                  </span>
+                                </div>
+                                <div>{step.outcome}</div>
+                                <div className="muted">
+                                  Parameters:{" "}
+                                  {Object.keys(step.parameters).length > 0
+                                    ? Object.entries(step.parameters)
+                                        .map(([k, v]) => `${k}=${String(v)}`)
+                                        .join(", ")
+                                    : "none"}
+                                </div>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="muted">
+                              {res.activity.observations.join(" ")}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -300,7 +369,7 @@ export function CommandCenter({
           <button
             className="ai-btn"
             disabled={!backendReady || !command.trim() || submitting}
-            onClick={onSubmit}
+            onClick={() => onSubmit()}
           >
             {submitting ? "Running..." : "Send"}
           </button>

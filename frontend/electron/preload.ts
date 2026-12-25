@@ -149,6 +149,13 @@ contextBridge.exposeInMainWorld("musictrail", {
     threadId?: string;
     inputType?: string;
   }) => ipcRenderer.invoke("musictrail:runAgentCommand", args),
+  acknowledgePlayback: (args: {
+    threadId?: string;
+    requestId: string;
+    status: "playing" | "paused" | "failed";
+    track?: { track_id: string; title: string; artist: string } | null;
+    error?: string;
+  }) => ipcRenderer.invoke("musictrail:acknowledgePlayback", args),
   openPlaylistsFolder: (rootPath: string): Promise<boolean> =>
     ipcRenderer.invoke("musictrail:openPlaylistsFolder", rootPath),
 });

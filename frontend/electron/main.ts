@@ -570,6 +570,36 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    "musictrail:acknowledgePlayback",
+    async (event, args: unknown) => {
+      validateSender(event);
+      if (!args || typeof args !== "object") {
+        throw new Error("Invalid playback ack payload.");
+      }
+      const { threadId, requestId, status, track, error } = args as {
+        threadId?: unknown;
+        requestId?: unknown;
+        status?: unknown;
+        track?: unknown;
+        error?: unknown;
+      };
+      if (typeof requestId !== "string" || !requestId.trim()) {
+        throw new Error("Invalid playback requestId.");
+      }
+      if (status !== "playing" && status !== "paused" && status !== "failed") {
+        throw new Error("Invalid playback status.");
+      }
+      return callBackend("POST", "/api/agent/playback-ack", {
+        thread_id: typeof threadId === "string" && threadId.trim() ? threadId.trim() : "default",
+        request_id: requestId.trim(),
+        status,
+        track: track && typeof track === "object" ? track : undefined,
+        error: typeof error === "string" ? error : undefined,
+      });
+    }
+  );
+
+  ipcMain.handle(
     "musictrail:openPlaylistsFolder",
     async (event, rootPath: unknown) => {
       validateSender(event);

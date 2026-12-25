@@ -226,6 +226,134 @@ test("Electron desktop E2E: scan, play, seek 25/50/90%, reject, approve, conflic
   }
 });
 
+test("Electron desktop E2E: AI command playback advances actual audio.currentTime and supports repeat play", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "musictrail-e2e-aiplay-"));
+  const libRoot = path.join(tmpBase, "TempAiMusic");
+  writePlayableWav(path.join(libRoot, "Arctic Monkeys", "Do I Wanna Know.wav"), 4, 440);
+  const userDataDir = path.join(tmpBase, "userData");
+  const frontendDir = path.resolve(__dirname, "..");
+
+  const launchEnv: Record<string, string> = {
+    MUSICTRAIL_USE_DIST: "1",
+    MUSICTRAIL_USER_DATA_DIR: userDataDir,
+  };
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k !== "ELECTRON_RUN_AS_NODE" && typeof v === "string") {
+      launchEnv[k] = v;
+    }
+  }
+
+  const electronApp = await electron.launch({
+    args: ["."],
+    cwd: frontendDir,
+    env: launchEnv,
+  });
+
+  try {
+    const page = await electronApp.firstWindow();
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+
+    await electronApp.evaluate(({ dialog }, targetRoot) => {
+      dialog.showOpenDialog = async () => ({
+        canceled: false,
+        filePaths: [targetRoot],
+      });
+    }, libRoot);
+
+    await page.getByRole("button", { name: "Select Music Folder" }).first().click();
+    await expect(page.getByText("Tracks (1)")).toBeVisible({ timeout: 15000 });
+
+    const firstTrackInfo = await page.evaluate(async (root) => {
+      const res = await window.musictrail.getTracks({ rootPath: root });
+      return res.tracks[0];
+    }, libRoot);
+
+    // Mock only the external LLM agent response to issue a real play_track command
+    await electronApp.evaluate(({ ipcMain }, track) => {
+      let count = 0;
+      ipcMain.removeHandler("musictrail:runAgentCommand");
+      ipcMain.handle("musictrail:runAgentCommand", () => {
+        count += 1;
+        return {
+          thread_id: "e2e-pb",
+          run_id: `run-${count}`,
+          provider: "groq",
+          model: "openai/gpt-oss-20b",
+          assistant_message: `Starting playback of '${track.title}' by ${track.artist}...`,
+          tracks: [track],
+          playlists: [],
+          playback_command: {
+            request_id: `req-${count}`,
+            action: "play",
+            track: {
+              track_id: track.track_id,
+              title: track.title,
+              artist: track.artist,
+            },
+          },
+          selected_track_ids: [],
+          playlist_proposal_request: null,
+          clarification_options: [],
+          activity: {
+            user_intent: "Play the first one",
+            selected_action: "play_track",
+            parameters: { index: 1 },
+            goal_description: "Play first track",
+            target_count: null,
+            explanation: "Playing track.",
+            requires_human_approval: false,
+            action_status: "ready_for_preview",
+            is_implemented: true,
+            execution_status: "awaiting_playback_confirmation",
+            iterations: 1,
+            steps: [],
+            observations: ["Dispatched playback request."],
+            requested_count: null,
+            matched_count: 1,
+            remaining_count: 0,
+            goal_satisfied: false,
+          },
+        };
+      });
+      ipcMain.removeHandler("musictrail:acknowledgePlayback");
+      ipcMain.handle("musictrail:acknowledgePlayback", (_e, args) => ({
+        thread_id: args.threadId || "e2e-pb",
+        request_id: args.requestId,
+        status: args.status,
+        goal_satisfied: args.status === "playing",
+        execution_status: args.status === "playing" ? "completed" : "playback_failed",
+        message: `Playing '${track.title}' by ${track.artist}.`,
+      }));
+    }, firstTrackInfo);
+
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    await page.getByLabel("AI Command Input").fill("Play the first one");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    // Verify actual HTMLAudioElement is playing and currentTime advances naturally
+    await page.waitForFunction(() => {
+      const audio = document.querySelector("audio");
+      return Boolean(audio && !audio.paused && audio.currentTime > 0.1);
+    }, { timeout: 10000 });
+
+    const t1 = await page.evaluate(() => document.querySelector("audio")!.currentTime);
+    await page.waitForTimeout(400);
+    const t2 = await page.evaluate(() => document.querySelector("audio")!.currentTime);
+    expect(t2).toBeGreaterThan(t1);
+
+    // Repeat command for the SAME track must also play cleanly
+    await page.getByLabel("AI Command Input").fill("Play the first one");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.waitForFunction(() => {
+      const audio = document.querySelector("audio");
+      return Boolean(audio && !audio.paused);
+    }, { timeout: 10000 });
+  } finally {
+    await electronApp.close();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
 test("Electron desktop E2E: modal footer visible & scrollable for 1, 5, 10, 50, 100 tracks + Settings visible", async () => {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "musictrail-e2e-100-"));
   const libRoot = path.join(tmpBase, "TempMusic100");

@@ -10,7 +10,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import type { CurrentTrack } from "../types";
+import type { CurrentTrack, PlaybackCommand } from "../types";
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -25,6 +25,7 @@ export type RepeatMode = "off" | "all" | "one";
 interface AudioPlayerProps {
   currentTrack: CurrentTrack | null;
   audioUrl: string | undefined;
+  pendingPlaybackCommand: PlaybackCommand | null;
   hasPrev: boolean;
   hasNext: boolean;
   shuffle: boolean;
@@ -34,11 +35,18 @@ interface AudioPlayerProps {
   onEnded: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
+  onPlaybackAck: (ack: {
+    requestId: string;
+    status: "playing" | "paused" | "failed";
+    track?: CurrentTrack | null;
+    error?: string;
+  }) => void;
 }
 
 export function AudioPlayer({
   currentTrack,
   audioUrl,
+  pendingPlaybackCommand,
   hasPrev,
   hasNext,
   shuffle,
@@ -48,19 +56,23 @@ export function AudioPlayer({
   onEnded,
   onToggleShuffle,
   onCycleRepeat,
+  onPlaybackAck,
 }: AudioPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeReqIdRef = useRef<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const [isSeeking, setIsSeeking] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   useEffect(() => {
     setCurrentTime(0);
     setDuration(0);
     setIsPlaying(false);
+    setPlaybackError(null);
   }, [currentTrack?.track_id]);
 
   useEffect(() => {
@@ -70,11 +82,125 @@ export function AudioPlayer({
     audio.muted = muted;
   }, [volume, muted]);
 
+  // Execute agent-dispatched playback commands with explicit promise & event verification
+  useEffect(() => {
+    if (!pendingPlaybackCommand) return;
+    const { request_id: reqId, action, track } = pendingPlaybackCommand;
+    activeReqIdRef.current = reqId;
+    const audio = audioRef.current;
+
+    if (!audio) {
+      onPlaybackAck({
+        requestId: reqId,
+        status: "failed",
+        track,
+        error: "Audio player element is not mounted.",
+      });
+      return;
+    }
+
+    if (action === "pause") {
+      audio.pause();
+      setIsPlaying(false);
+      onPlaybackAck({ requestId: reqId, status: "paused", track: currentTrack });
+      return;
+    }
+
+    if (!currentTrack && !audioUrl) {
+      onPlaybackAck({
+        requestId: reqId,
+        status: "failed",
+        track,
+        error: "No track is loaded to play or resume.",
+      });
+      return;
+    }
+
+    let settled = false;
+    const finish = (
+      status: "playing" | "failed",
+      errMsg?: string
+    ) => {
+      if (settled || activeReqIdRef.current !== reqId) return;
+      settled = true;
+      clearTimeout(timer);
+      audio.removeEventListener("error", onMediaError);
+      if (status === "failed") {
+        setPlaybackError(errMsg || "Playback failed.");
+      } else {
+        setPlaybackError(null);
+      }
+      onPlaybackAck({
+        requestId: reqId,
+        status,
+        track: currentTrack ?? track,
+        error: errMsg,
+      });
+    };
+
+    const onMediaError = () => {
+      const code = audio.error?.code;
+      const msg =
+        code === 4
+          ? "Unsupported or unreadable audio format."
+          : "Audio media failed to load.";
+      finish("failed", msg);
+    };
+
+    const timer = setTimeout(() => {
+      if (!audio.paused) {
+        finish("playing");
+      } else {
+        finish("failed", "Timed out waiting for audio playback to start.");
+      }
+    }, 4000);
+
+    audio.addEventListener("error", onMediaError);
+
+    if (action === "play" && audio.readyState >= 1) {
+      audio.currentTime = 0;
+    }
+
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === "function") {
+      playPromise
+        .then(() => {
+          if (!audio.paused) {
+            finish("playing");
+          } else {
+            finish("failed", "Audio element remained paused after play().");
+          }
+        })
+        .catch((err: unknown) => {
+          const msg =
+            err instanceof Error
+              ? err.name === "NotAllowedError"
+                ? "Autoplay was blocked by the browser. Click Play manually."
+                : err.message
+              : "Playback was rejected.";
+          finish("failed", msg);
+        });
+    } else if (!audio.paused) {
+      finish("playing");
+    }
+
+    return () => {
+      clearTimeout(timer);
+      audio.removeEventListener("error", onMediaError);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPlaybackCommand?.request_id, audioUrl]);
+
   const togglePlayPause = () => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+    setPlaybackError(null);
     if (audio.paused) {
-      void audio.play();
+      void audio.play().catch((err: unknown) => {
+        setPlaybackError(
+          err instanceof Error ? err.message : "Failed to start playback."
+        );
+      });
     } else {
       audio.pause();
     }
@@ -94,7 +220,7 @@ export function AudioPlayer({
         ref={audioRef}
         key={currentTrack?.track_id || "none"}
         preload="metadata"
-        autoPlay={Boolean(currentTrack)}
+        autoPlay={Boolean(currentTrack) && !pendingPlaybackCommand}
         src={audioUrl}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
@@ -109,7 +235,10 @@ export function AudioPlayer({
             setCurrentTime(e.currentTarget.currentTime);
           }
         }}
-        onPlay={() => setIsPlaying(true)}
+        onPlay={() => {
+          setIsPlaying(true);
+          setPlaybackError(null);
+        }}
         onPause={() => setIsPlaying(false)}
         onEnded={() => {
           if (repeatMode === "one" && audioRef.current) {
@@ -125,7 +254,13 @@ export function AudioPlayer({
         {currentTrack ? (
           <>
             <strong title={currentTrack.title}>{currentTrack.title}</strong>
-            <span className="muted">{currentTrack.artist}</span>
+            <span className="muted">
+              {playbackError ? (
+                <span style={{ color: "#fca5a5" }}>{playbackError}</span>
+              ) : (
+                currentTrack.artist
+              )}
+            </span>
           </>
         ) : (
           <span className="muted">Select a track to play</span>

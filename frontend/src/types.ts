@@ -112,6 +112,22 @@ export interface LLMDecisionPreview {
   is_implemented: boolean;
 }
 
+export interface PlaybackCommand {
+  request_id: string;
+  action: "play" | "pause" | "resume" | "next" | "previous";
+  track: CurrentTrack | null;
+}
+
+export interface AgentActivityStep {
+  iteration: number;
+  tool: string;
+  parameters: Record<string, unknown>;
+  outcome: string;
+  result_count: number;
+  status: string;
+  goal_progress: string;
+}
+
 export interface AgentRunResult {
   thread_id: string;
   run_id: string;
@@ -120,13 +136,14 @@ export interface AgentRunResult {
   assistant_message: string;
   tracks: TrackItem[];
   playlists: SavedPlaylistSummary[];
-  playback_track: CurrentTrack | null;
+  playback_command: PlaybackCommand | null;
   selected_track_ids: string[];
   playlist_proposal_request: {
     name: string;
     track_ids: string[];
     target_count: number;
   } | null;
+  clarification_options: string[];
   activity: {
     user_intent: string;
     selected_action: string;
@@ -139,7 +156,11 @@ export interface AgentRunResult {
     is_implemented: boolean;
     execution_status: string;
     iterations: number;
-    observations: Array<Record<string, unknown>>;
+    steps: AgentActivityStep[];
+    observations: string[];
+    requested_count: number | null;
+    matched_count: number | null;
+    remaining_count: number | null;
     goal_satisfied: boolean;
   };
 }
@@ -240,6 +261,20 @@ export interface MusicTrailAPI {
     threadId?: string;
     inputType?: string;
   }) => Promise<AgentRunResult>;
+  acknowledgePlayback: (args: {
+    threadId?: string;
+    requestId: string;
+    status: "playing" | "paused" | "failed";
+    track?: CurrentTrack | null;
+    error?: string;
+  }) => Promise<{
+    thread_id: string;
+    request_id: string;
+    status: string;
+    goal_satisfied: boolean;
+    execution_status: string;
+    message: string;
+  }>;
   openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 
