@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Stage 3A (Actual Tool Execution, Working Memory & Conversational AI Assistant):**
+  - Added `backend/app/agent_runner.py` (`run_agent_command`) and `POST /api/agent/run` connecting LLM structured decisions to real SQLite tool execution (`search_local_tracks`, `list_playlists`, `play_track`, `update_selection`, `create_playlist` proposal preparation).
+  - Added `agent_threads` SQLite table in `backend/app/database.py` to persist `AgentConversationState` working memory across turns and restarts, supporting contextual follow-ups (`"Play the first one"`, `"Add these songs to my playlist"`, `"Remove the second song"`, `"Show me more songs by this artist"`).
+  - Redesigned `CommandCenter.tsx` into a conversational AI Assistant displaying user/assistant messages, real matched tracks with **Play** and **Add to Playlist** buttons, and a collapsible **Agent Activity** panel.
+  - Added `backend/tests/test_stage3a_agent.py` and Electron preload bridge verification (`window.musictrail.getLlmModels`, `saveLlmPreferences`, `runAgentCommand`) in `frontend/e2e/desktop.spec.ts`.
+
+### Added (Earlier)
 - **Playlist Storage Modes (`reference` & `physical_folder`):** Added physical playlist folder mode (`Playlists/<Name>/`) with disk-space preflight (`shutil.disk_usage`), duplicate filename resolution (`Track (2).wav`), SHA-256 copy integrity verification, staging rollback on failure, optional `.m3u8` inside folder, and scanner exclusion of `<root>/Playlists/` to prevent duplicate indexing.
 - **Dynamic Model Discovery & Preferences:** Added `GET /api/llm/models` (Groq/NVIDIA `/models` discovery distinguishing chat candidates from audio/moderation models), `POST /api/llm/preferences` (`app_preferences` SQLite table), searchable model selector, and manual model ID fallback in `AISettings.tsx`.
 - **Clarified Rejection & Replacement Messages:** Distinguished new playlist cancellation, existing replacement cancellation (preserving existing playlist), successful replacement, successful physical copy, and creation failure.
