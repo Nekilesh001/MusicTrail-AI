@@ -96,4 +96,5 @@ Currently in **Stage 2: LLM Provider Integration & AI Command Center**. See [STA
 - [CHANGELOG.md](CHANGELOG.md) — Versioned change history
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture & security model
 - [docs/LLM_INTEGRATION.md](docs/LLM_INTEGRATION.md) — Stage 2 provider & structured decision guide
+- [docs/UNIFIED_INPUT_ARCHITECTURE.md](docs/UNIFIED_INPUT_ARCHITECTURE.md) — Unified input & Stage 3A shared state contracts
 - [docs/TESTING.md](docs/TESTING.md) — Testing strategy & test guide

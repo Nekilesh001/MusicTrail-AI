@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Unified Input Architecture Prep (Stage 3A Contracts):** Added `backend/app/input_contracts.py` (`NormalizedCommand`, `AgentConversationState`, `SongRequestItem`, `normalize_text_command`) and `docs/UNIFIED_INPUT_ARCHITECTURE.md` defining interchangeable `text`, `voice`, `bulk_text`, `txt_import`, and `csv_import` input normalization and decoupled external music source adapter boundaries.
+
 ### Fixed
 - **Stage 2.1 (Strict Action Parameter Schemas):** Replaced generic `parameters` dict validation with per-action Pydantic models (`extra="forbid"`, `StrictStr`, `StrictInt`, explicit boundaries) in `backend/app/llm/schemas.py`, blocking unexpected fields, wrong types, approval/replacement flags, and unhandled `TypeError` on invalid `organize_library` strategies.
 - **Stage 2.1 (Provider Config Consistency):** Added shared `resolve_provider_name()` validator in `backend/app/llm/provider_factory.py` so both `get_llm_status()` and `create_provider()` reject unsupported providers without silent fallback.

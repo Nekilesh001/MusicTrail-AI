@@ -13,7 +13,7 @@
 | Stage 1.1 | Overwrite protection, proposals, readiness fix, stale replacement & async preview fixes | Done |
 | Stage 2 | Command center and cloud model (Groq & NVIDIA provider adapter + structured decisions) | Done |
 | Stage 2.1 | Strict per-action Pydantic schemas, shared provider validator, connection reset & async guards | Done (Awaiting Review) |
-| Stage 3 | Actual agent, memory and pause/resume (LangGraph + SQLite checkpoints) | Pending |
+| Stage 3 | Actual agent, memory and pause/resume (LangGraph + SQLite checkpoints + Unified Input State) | Pending (Contracts Prepared) |
 | Stage 4 | Online discovery (MusicBrainz & ListenBrainz) | Pending |
 | Stage 5 | Licensed downloads (Jamendo) | Pending |
 | Stage 6 | Physical organization and library management | Pending |
