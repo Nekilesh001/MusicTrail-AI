@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Desktop Stabilization & UI Redesign:**
+  - Replaced clipped inline playlist preview with an accessible modal dialog (`PlaylistPreviewModal.tsx`) supporting 1+ songs, optional target count, editable name, track removal, conflict confirmation, and permanently visible action buttons.
+  - Fixed Electron custom media protocol (`musictrail-media://`) `Range`/`206 Partial Content` forwarding and built a custom seekable `AudioPlayer.tsx` with play/pause, prev/next, elapsed/total time, draggable/click-to-seek bar, volume, mute, repeat, and shuffle.
+  - Improved `scanner.py` with `.ogg`/`.opus` support, `total_files_discovered`, `audio_files_discovered`, `permission_errors`, and an expandable scan report + scanning progress indicator in `TrackTable.tsx`.
+  - Redesigned the desktop UI with a persistent left navigation sidebar (`Home`, `My Library`, `Artists`, `Albums`, `Recently Added`, `Playlists`, `AI Assistant`, `Settings`), deep charcoal/emerald/violet theme, Lucide icons, and onboarding empty states.
+  - Added restricted `openPlaylistsFolder` IPC handler and Playwright Electron E2E test (`frontend/e2e/desktop.spec.ts`), plus `docs/MANUAL_QA.md`.
+
 ### Added
 - **Unified Input Architecture Prep (Stage 3A Contracts):** Added `backend/app/input_contracts.py` (`NormalizedCommand`, `AgentConversationState`, `SongRequestItem`, `normalize_text_command`) and `docs/UNIFIED_INPUT_ARCHITECTURE.md` defining interchangeable `text`, `voice`, `bulk_text`, `txt_import`, and `csv_import` input normalization and decoupled external music source adapter boundaries.
 

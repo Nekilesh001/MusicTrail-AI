@@ -32,7 +32,9 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - Opt-in live provider test (`RUN_LIVE_LLM_TESTS=1`).
 
 ### Desktop & Build Checks
-- `npm --prefix frontend test`
+- `npm --prefix frontend test` (Vitest component tests)
+- `npm --prefix frontend run test:e2e` (Playwright Electron E2E: 10 generated WAV fixtures, scan, filter, play, seek at 25%/50%/90%, 1-song playlist reject/approve, conflict detection, responsive viewports, restart persistence)
 - `npm --prefix frontend run typecheck`
 - `npm --prefix frontend run build`
 - `npm --prefix frontend run dev:desktop`
+- Manual QA checklist: [docs/MANUAL_QA.md](MANUAL_QA.md)
