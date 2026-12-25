@@ -1,9 +1,12 @@
+import { FolderOpen, Play } from "lucide-react";
 import type { PlaylistDetail, SavedPlaylistSummary } from "../types";
 
 interface SavedPlaylistsProps {
+  rootPath: string;
   playlists: SavedPlaylistSummary[];
   openedPlaylist: PlaylistDetail | null;
   onOpenPlaylist: (name: string) => void;
+  onOpenFolder: () => void;
   onPlayEntry: (entry: {
     track_id: string;
     title: string;
@@ -12,33 +15,45 @@ interface SavedPlaylistsProps {
 }
 
 export function SavedPlaylists({
+  rootPath,
   playlists,
   openedPlaylist,
   onOpenPlaylist,
+  onOpenFolder,
   onPlayEntry,
 }: SavedPlaylistsProps) {
   return (
     <section className="panel">
       <div className="panel-header">
-        <h2>Saved Playlists ({playlists.length})</h2>
+        <h3>Saved Playlists ({playlists.length})</h3>
+        {rootPath && playlists.length > 0 && (
+          <button type="button" onClick={onOpenFolder}>
+            <FolderOpen size={14} />
+            <span>Open Folder</span>
+          </button>
+        )}
       </div>
       <div className="card-body">
         {playlists.length === 0 ? (
-          <span className="muted">No playlists saved under Playlists/.</span>
+          <span className="muted">
+            No playlists saved under <code>Playlists/</code> yet.
+          </span>
         ) : (
           playlists.map((pl) => (
             <div key={pl.name} className="list-item">
               <div>
-                <div>{pl.name}</div>
+                <div style={{ fontWeight: 500 }}>{pl.name}</div>
                 <div className="muted">{pl.rel_path}</div>
               </div>
-              <button onClick={() => onOpenPlaylist(pl.name)}>Open</button>
+              <button type="button" onClick={() => onOpenPlaylist(pl.name)}>
+                Open
+              </button>
             </div>
           ))
         )}
 
         {openedPlaylist && (
-          <div className="banner">
+          <div className="banner" data-testid="opened-playlist">
             <strong>
               {openedPlaylist.name} ({openedPlaylist.valid_entries}/
               {openedPlaylist.total_entries} valid)
@@ -63,6 +78,7 @@ export function SavedPlaylists({
                   </div>
                   {entry.exists && entry.track_id && (
                     <button
+                      type="button"
                       onClick={() =>
                         onPlayEntry({
                           track_id: entry.track_id!,
@@ -71,7 +87,8 @@ export function SavedPlaylists({
                         })
                       }
                     >
-                      Play
+                      <Play size={13} />
+                      <span>Play</span>
                     </button>
                   )}
                 </div>

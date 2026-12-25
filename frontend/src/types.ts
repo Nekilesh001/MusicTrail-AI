@@ -14,10 +14,13 @@ export interface TrackItem {
 export interface ScanSummary {
   library_id: number;
   root_path: string;
+  total_files_discovered: number;
+  audio_files_discovered: number;
   tracks_indexed: number;
   artists: string[];
   unsupported_files: Array<{ rel_path: string; ext: string }>;
   corrupt_files: Array<{ rel_path: string; error: string }>;
+  permission_errors: Array<{ path: string; reason: string }>;
   skipped_items: Array<{ path: string; reason: string }>;
   duration_ms: number;
 }
@@ -168,6 +171,7 @@ export interface MusicTrailAPI {
     provider?: string;
     model?: string;
   }) => Promise<LLMDecisionPreview>;
+  openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 
 declare global {

@@ -3,8 +3,8 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
-  net,
   protocol,
+  shell,
   IpcMainInvokeEvent,
 } from "electron";
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
@@ -93,6 +93,9 @@ function requireAuthorizedRoot(rootPath: unknown): string {
 }
 
 function isDevMode(): boolean {
+  if (process.env.MUSICTRAIL_USE_DIST === "1") {
+    return false;
+  }
   return !app.isPackaged;
 }
 
@@ -493,6 +496,31 @@ function registerIpcHandlers(): void {
       });
     }
   );
+
+  ipcMain.handle(
+    "musictrail:openPlaylistsFolder",
+    async (event, rootPath: unknown) => {
+      validateSender(event);
+      const authorized = requireAuthorizedRoot(rootPath);
+      const playlistsDir = path.join(authorized, "Playlists");
+      if (!fs.existsSync(playlistsDir)) {
+        throw new Error("Playlists folder does not exist yet.");
+      }
+      const resolvedAuth = fs.realpathSync(authorized);
+      const resolvedPlaylists = fs.realpathSync(playlistsDir);
+      if (
+        resolvedPlaylists !== resolvedAuth &&
+        !resolvedPlaylists.startsWith(resolvedAuth + path.sep)
+      ) {
+        throw new Error("Playlists folder escapes authorized library root.");
+      }
+      const openErr = await shell.openPath(resolvedPlaylists);
+      if (openErr) {
+        throw new Error(openErr);
+      }
+      return true;
+    }
+  );
 }
 
 function registerMediaProtocol(): void {
@@ -509,20 +537,43 @@ function registerMediaProtocol(): void {
       return new Response("Invalid track ID", { status: 400 });
     }
 
-    const headers = new Headers();
-    headers.set("X-Auth-Token", backendState.token);
-    const range = request.headers.get("range");
+    const reqHeaders: Record<string, string> = {
+      "X-Auth-Token": backendState.token,
+    };
+    const range = request.headers.get("range") || request.headers.get("Range");
     if (range) {
-      headers.set("Range", range);
+      reqHeaders["Range"] = range;
     }
 
-    return net.fetch(
+    const upstream = await fetch(
       `http://127.0.0.1:${backendState.port}/api/tracks/${trackId}/stream`,
       {
-        method: "GET",
-        headers,
+        method: request.method || "GET",
+        headers: reqHeaders,
       }
     );
+
+    const outHeaders = new Headers();
+    for (const key of [
+      "content-type",
+      "content-length",
+      "content-range",
+      "accept-ranges",
+    ]) {
+      const val = upstream.headers.get(key);
+      if (val) {
+        outHeaders.set(key, val);
+      }
+    }
+    if (!outHeaders.has("accept-ranges")) {
+      outHeaders.set("accept-ranges", "bytes");
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: outHeaders,
+    });
   });
 }
 
@@ -564,6 +615,10 @@ function createWindow(): void {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+}
+
+if (process.env.MUSICTRAIL_USER_DATA_DIR) {
+  app.setPath("userData", process.env.MUSICTRAIL_USER_DATA_DIR);
 }
 
 app.whenReady().then(async () => {

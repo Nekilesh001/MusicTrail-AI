@@ -1,46 +1,39 @@
+import { FolderOpen, RefreshCw } from "lucide-react";
+
 interface LibrarySelectorProps {
+  sectionTitle: string;
   rootPath: string;
   backendReady: boolean;
-  backendError: string | null;
   scanning: boolean;
   onPickFolder: () => void;
   onRescan: () => void;
 }
 
 export function LibrarySelector({
+  sectionTitle,
   rootPath,
   backendReady,
-  backendError,
   scanning,
   onPickFolder,
   onRescan,
 }: LibrarySelectorProps) {
   return (
     <header className="topbar">
-      <div className="brand">
-        <h1>MusicTrail AI</h1>
+      <div className="topbar-title">
+        <h2>{sectionTitle}</h2>
         <p>{rootPath ? `Library: ${rootPath}` : "No music folder selected"}</p>
       </div>
       <div className="topbar-actions">
-        <span
-          className={`status-pill ${
-            backendReady ? "ready" : backendError ? "error" : ""
-          }`}
-        >
-          {backendReady
-            ? "Backend Ready"
-            : backendError
-            ? `Backend Error: ${backendError}`
-            : "Starting Backend..."}
-        </span>
         <button onClick={onPickFolder} disabled={!backendReady || scanning}>
-          Select Music Folder
+          <FolderOpen size={15} />
+          <span>Select Music Folder</span>
         </button>
         <button
           onClick={onRescan}
           disabled={!backendReady || !rootPath || scanning}
         >
-          {scanning ? "Scanning..." : "Rescan"}
+          <RefreshCw size={15} className={scanning ? "spin" : ""} />
+          <span>{scanning ? "Scanning..." : "Rescan"}</span>
         </button>
       </div>
     </header>

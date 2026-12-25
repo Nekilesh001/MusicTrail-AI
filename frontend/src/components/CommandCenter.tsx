@@ -1,3 +1,4 @@
+import { Sparkles } from "lucide-react";
 import type { LLMDecisionPreview, LLMProviderName } from "../types";
 
 interface CommandCenterProps {
@@ -32,9 +33,12 @@ export function CommandCenter({
   return (
     <section className="panel" data-testid="ai-command-center">
       <div className="panel-header">
-        <h2>AI Command Center</h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Sparkles size={16} color="#8b5cf6" />
+          <h2>AI Command Center</h2>
+        </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <span className="status-pill">
+          <span className="status-pill ai">
             Provider: {activeProvider.toUpperCase()}
           </span>
           <span className="status-pill">
@@ -78,7 +82,7 @@ export function CommandCenter({
             }}
           />
           <button
-            className="primary"
+            className="ai-btn"
             disabled={!backendReady || !command.trim() || submitting}
             onClick={onSubmit}
           >

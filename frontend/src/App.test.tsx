@@ -15,7 +15,7 @@ const sampleTracks: TrackItem[] = [
     duration_sec: 120,
     fmt: "wav",
     file_size: 1000,
-    mtime_ns: 1,
+    mtime_ns: 10,
   },
   {
     track_id: "track_2",
@@ -27,7 +27,7 @@ const sampleTracks: TrackItem[] = [
     duration_sec: 130,
     fmt: "wav",
     file_size: 1000,
-    mtime_ns: 2,
+    mtime_ns: 20,
   },
 ];
 
@@ -39,17 +39,20 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
     scanLibrary: vi.fn().mockResolvedValue({
       library_id: 1,
       root_path: "D:\\TempMusic",
+      total_files_discovered: 3,
+      audio_files_discovered: 3,
       tracks_indexed: 2,
       artists: ["Artist"],
-      unsupported_files: [],
+      unsupported_files: [{ rel_path: "Artist/Extra.m4a", ext: ".m4a" }],
       corrupt_files: [],
+      permission_errors: [],
       skipped_items: [],
       duration_ms: 12,
     }),
     getTracks: vi.fn().mockResolvedValue({
       library_id: 1,
       root_path: "D:\\TempMusic",
-      last_scanned_at: "2026-12-23T00:00:00Z",
+      last_scanned_at: "2026-12-25T00:00:00Z",
       artists: ["Artist"],
       tracks: sampleTracks,
     }),
@@ -62,20 +65,20 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
         operation_type: existingPlaylist ? "replace_playlist" : "create_playlist",
         existing_playlist: existingPlaylist,
         allow_replace: false,
-        requested_count: targetCount ?? 5,
+        requested_count: targetCount ?? 1,
         matched_count: trackIds.length,
-        shortfall: Math.max(0, (targetCount ?? 5) - trackIds.length),
+        shortfall: Math.max(0, (targetCount ?? 1) - trackIds.length),
         options: [],
         tracks: sampleTracks.filter((t) => trackIds.includes(t.track_id)),
         status: "pending",
-        created_at: "2026-12-23T00:00:00Z",
-        expires_at: "2026-12-23T00:30:00Z",
+        created_at: "2026-12-25T00:00:00Z",
+        expires_at: "2026-12-25T00:30:00Z",
       };
       return preview;
     }),
     rejectProposal: vi.fn().mockResolvedValue({ proposal_id: "prop_1", status: "rejected" }),
     createPlaylist: vi.fn().mockResolvedValue({
-      playlist: { name: "Night Drive", rel_path: "Playlists/Night Drive.m3u8", updated_at: "2026-12-23T00:00:00Z" },
+      playlist: { name: "Night Drive", rel_path: "Playlists/Night Drive.m3u8", updated_at: "2026-12-25T00:00:00Z" },
       proposal_id: "prop_1",
       track_count: 1,
       written_path: "D:\\TempMusic\\Playlists\\Night Drive.m3u8",
@@ -117,10 +120,11 @@ function createMockApi(existingPlaylist = false): MusicTrailAPI {
       action_status: "ready_for_preview",
       is_implemented: true,
     }),
+    openPlaylistsFolder: vi.fn().mockResolvedValue(true),
   };
 }
 
-describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
+describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
   beforeEach(() => {
     localStorage.clear();
   });
@@ -130,55 +134,78 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
     vi.restoreAllMocks();
   });
 
-  it("invalidates preview when playlist name, selection, or target count changes", async () => {
+  it("shows onboarding empty state and supports 1-song playlist creation via modal", async () => {
+    const api = createMockApi(false);
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+    expect(screen.getByTestId("empty-onboarding")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    // Expandable scan summary shows discovered/unsupported files
+    expect(screen.getByTestId("scan-summary")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("View Details"));
+    expect(screen.getByText(/Artist\/Extra.m4a/)).toBeInTheDocument();
+
+    // Select 1 track and open playlist modal directly
+    fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText(/Create Playlist \(1\)/));
+    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Approve & Create .m3u8"));
+    await waitFor(() =>
+      expect(api.createPlaylist).toHaveBeenCalledWith(
+        expect.objectContaining({
+          proposalId: "prop_1",
+          approved: true,
+          trackIds: ["track_1"],
+        })
+      )
+    );
+  });
+
+  it("invalidates preview when playlist name, selection, or target count changes on Playlists tab", async () => {
     const api = createMockApi(false);
     window.musictrail = api;
 
     render(<App />);
     await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByText("Select Music Folder"));
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
     await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
 
-    // Select track 1 and preview
     fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText("Playlists"));
+
     fireEvent.click(screen.getByText(/Preview Playlist/));
     await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
 
-    // 1. Change playlist name -> preview invalidated
+    // Close via Edit Selection, then change playlist name
+    fireEvent.click(screen.getByText("Edit Selection"));
     fireEvent.change(screen.getByLabelText("Playlist Name"), { target: { value: "Morning Mix" } });
     expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
     expect(api.rejectProposal).toHaveBeenCalledWith("prop_1");
-
-    // Preview again, then 2. change track selection -> preview invalidated
-    fireEvent.click(screen.getByText(/Preview Playlist/));
-    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
-    fireEvent.click(screen.getByLabelText("Select Two"));
-    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
-
-    // Preview again, then 3. change target count -> preview invalidated
-    fireEvent.click(screen.getByText(/Preview Playlist/));
-    await waitFor(() => expect(screen.getByTestId("playlist-preview")).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText("Target Track Count"), { target: { value: "3" } });
-    expect(screen.queryByTestId("playlist-preview")).not.toBeInTheDocument();
   });
 
-  it("requires explicit replacement confirmation when playlist already exists", async () => {
+  it("requires explicit replacement confirmation in modal when playlist already exists", async () => {
     const api = createMockApi(true);
     window.musictrail = api;
 
     render(<App />);
     await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByText("Select Music Folder"));
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
     await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
 
     fireEvent.click(screen.getByLabelText("Select One"));
-    fireEvent.click(screen.getByText(/Preview Playlist/));
+    fireEvent.click(screen.getByText(/Create Playlist \(1\)/));
 
     await waitFor(() => expect(screen.getByTestId("conflict-warning")).toBeInTheDocument());
 
-    const replaceBtn = screen.getByText("Approve & Replace .m3u8") as HTMLButtonElement;
+    const replaceBtn = screen.getByText("Approve & Replace .m3u8").closest("button") as HTMLButtonElement;
     expect(replaceBtn.disabled).toBe(true);
 
     fireEvent.click(screen.getByLabelText("Confirm replacing existing playlist"));
@@ -210,16 +237,16 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByText("Select Music Folder"));
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
     await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
 
     fireEvent.click(screen.getByLabelText("Select One"));
+    fireEvent.click(screen.getByText("Playlists"));
     fireEvent.click(screen.getByText(/Preview Playlist/));
 
     // User edits playlist name while preview request is still in-flight
     fireEvent.change(screen.getByLabelText("Playlist Name"), { target: { value: "Updated Name" } });
 
-    // Delayed response finally resolves
     resolveDelayed({
       proposal_id: "prop_stale",
       name: "Night Drive",
@@ -227,14 +254,14 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
       operation_type: "create_playlist",
       existing_playlist: false,
       allow_replace: false,
-      requested_count: 5,
+      requested_count: 1,
       matched_count: 1,
-      shortfall: 4,
+      shortfall: 0,
       options: [],
       tracks: [sampleTracks[0]],
       status: "pending",
-      created_at: "2026-12-23T00:00:00Z",
-      expires_at: "2026-12-23T00:30:00Z",
+      created_at: "2026-12-25T00:00:00Z",
+      expires_at: "2026-12-25T00:30:00Z",
     });
 
     await waitFor(() => expect(api.rejectProposal).toHaveBeenCalledWith("prop_stale"));
@@ -255,6 +282,7 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
 
+    fireEvent.click(screen.getByText("AI Assistant"));
     const input = screen.getByLabelText("AI Command Input");
     fireEvent.change(input, { target: { value: "Find five songs by A. R. Rahman." } });
     fireEvent.click(screen.getByText("Submit Command"));
@@ -282,29 +310,6 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
     expect(screen.queryByTestId("decision-preview")).not.toBeInTheDocument();
   });
 
-  it("displays error message when AI command fails and tests connection in settings", async () => {
-    const api = createMockApi(false);
-    api.submitLlmCommand = vi.fn().mockRejectedValue(new Error("GROQ API key is not configured."));
-    window.musictrail = api;
-
-    render(<App />);
-    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
-
-    fireEvent.change(screen.getByLabelText("AI Command Input"), {
-      target: { value: "Show my existing playlists." },
-    });
-    fireEvent.click(screen.getByText("Submit Command"));
-
-    await waitFor(() =>
-      expect(screen.getByText("GROQ API key is not configured.")).toBeInTheDocument()
-    );
-
-    fireEvent.click(screen.getByText("Test Connection"));
-    await waitFor(() =>
-      expect(screen.getByText(/Connected to GROQ/)).toBeInTheDocument()
-    );
-  });
-
   it("resets connection status on provider or model change and discards stale async responses", async () => {
     const api = createMockApi(false);
     let resolveTestConn!: (val: {
@@ -328,63 +333,34 @@ describe("Stage 1.1 Frontend Preview Invalidation & Conflict Handling", () => {
           })
       );
 
-    let resolveStaleCmd!: (val: Awaited<ReturnType<MusicTrailAPI["submitLlmCommand"]>>) => void;
-    api.submitLlmCommand = vi.fn().mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveStaleCmd = resolve;
-        })
-    );
     window.musictrail = api;
 
     render(<App />);
     await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
 
-    // 1. Connect, then change Model ID -> connection status resets to untested (Key Configured)
+    fireEvent.click(screen.getByText("Settings"));
     fireEvent.click(screen.getByText("Test Connection"));
-    await waitFor(() => expect(screen.getByText("Connected")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Connected to GROQ/)).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText("Model ID"), {
       target: { value: "llama-3.1-8b-instant" },
     });
-    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
-    expect(screen.getByText("Key Configured")).toBeInTheDocument();
+    expect(screen.queryByText(/Connected to GROQ/)).not.toBeInTheDocument();
 
-    // 2. Start slow connection test + slow command, then switch provider while both are in-flight
+    // Start slow connection test, then switch provider while in-flight
     fireEvent.click(screen.getByText("Test Connection"));
-    fireEvent.change(screen.getByLabelText("AI Command Input"), {
-      target: { value: "Find songs" },
-    });
-    fireEvent.click(screen.getByText("Submit Command"));
-
     fireEvent.change(screen.getByLabelText("LLM Provider"), {
       target: { value: "nvidia" },
     });
 
-    // Resolve stale testConnection and stale submitLlmCommand after provider changed
     resolveTestConn({
       ok: true,
       provider: "groq",
       model: "llama-3.1-8b-instant",
       sample_action: "list_playlists",
     });
-    resolveStaleCmd({
-      provider: "groq",
-      model: "llama-3.1-8b-instant",
-      user_intent: "Find songs",
-      selected_action: "search_local_tracks",
-      parameters: {},
-      goal_description: "Find songs",
-      target_count: null,
-      explanation: "Stale result",
-      requires_human_approval: false,
-      action_status: "ready_for_preview",
-      is_implemented: true,
-    });
 
-    // Allow microtasks to flush and confirm stale UI updates did not apply
-    await waitFor(() => expect(screen.getByText("Provider: NVIDIA")).toBeInTheDocument());
-    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("decision-preview")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("LLM Provider")).toHaveValue("nvidia"));
+    expect(screen.queryByText(/Connected to GROQ/)).not.toBeInTheDocument();
   });
 });

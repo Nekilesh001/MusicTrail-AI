@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, ListMusic, Music2, Sparkles } from "lucide-react";
 import { AISettings } from "./components/AISettings";
-import { AudioPlayer } from "./components/AudioPlayer";
+import { AudioPlayer, type RepeatMode } from "./components/AudioPlayer";
 import { CommandCenter } from "./components/CommandCenter";
 import { LibrarySelector } from "./components/LibrarySelector";
 import { PlaylistBuilder } from "./components/PlaylistBuilder";
-import { PlaylistPreview } from "./components/PlaylistPreview";
+import { PlaylistPreviewModal } from "./components/PlaylistPreviewModal";
 import { SavedPlaylists } from "./components/SavedPlaylists";
+import { Sidebar, type NavSection } from "./components/Sidebar";
 import { TrackTable } from "./components/TrackTable";
 import type {
   CurrentTrack,
@@ -20,7 +22,19 @@ import type {
   TrackItem,
 } from "./types";
 
+const SECTION_TITLES: Record<NavSection, string> = {
+  home: "Home",
+  library: "My Library",
+  artists: "Artists",
+  albums: "Albums",
+  recent: "Recently Added",
+  playlists: "Playlists",
+  assistant: "AI Assistant",
+  settings: "Settings",
+};
+
 export function App() {
+  const [activeSection, setActiveSection] = useState<NavSection>("home");
   const [backendReady, setBackendReady] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
 
@@ -29,6 +43,7 @@ export function App() {
   });
   const [scanning, setScanning] = useState(false);
   const [scanSummary, setScanSummary] = useState<ScanSummary | null>(null);
+  const [allTracks, setAllTracks] = useState<TrackItem[]>([]);
   const [tracks, setTracks] = useState<TrackItem[]>([]);
   const [artists, setArtists] = useState<string[]>([]);
   const [selectedArtist, setSelectedArtist] = useState<string>("");
@@ -36,14 +51,23 @@ export function App() {
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [playlistName, setPlaylistName] = useState<string>("Night Drive");
-  const [targetCount, setTargetCount] = useState<number>(5);
+  const [targetCount, setTargetCount] = useState<string>("");
   const [preview, setPreview] = useState<PlaylistPreviewData | null>(null);
+  const [modalPlaylistName, setModalPlaylistName] = useState<string>("Night Drive");
   const [confirmReplace, setConfirmReplace] = useState<boolean>(false);
+  const [creatingPlaylist, setCreatingPlaylist] = useState<boolean>(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [savedPlaylists, setSavedPlaylists] = useState<SavedPlaylistSummary[]>([]);
   const [openedPlaylist, setOpenedPlaylist] = useState<PlaylistDetail | null>(null);
-  const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
   const [statusMessage, setStatusMessage] = useState<StatusMessage | null>(null);
+
+  // Playback state & queue
+  const [currentTrack, setCurrentTrack] = useState<CurrentTrack | null>(null);
+  const [playQueue, setPlayQueue] = useState<CurrentTrack[]>([]);
+  const [shuffle, setShuffle] = useState<boolean>(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
+
   const previewRequestSeq = useRef<number>(0);
 
   // Stage 2: AI Command Center & Settings state
@@ -69,11 +93,10 @@ export function App() {
     (reason?: string) => {
       previewRequestSeq.current += 1;
       if (preview) {
-        void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {
-          // Best-effort server-side invalidation
-        });
+        void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
         setPreview(null);
         setConfirmReplace(false);
+        setModalError(null);
         if (reason) {
           setStatusMessage({ kind: "warning", text: reason });
         }
@@ -113,16 +136,18 @@ export function App() {
     artistFilter = selectedArtist,
     search = searchQuery
   ) => {
-    const [tracksRes, playlistsRes] = await Promise.all([
+    const [filteredRes, fullRes, playlistsRes] = await Promise.all([
       window.musictrail.getTracks({
         rootPath: targetRoot,
         artist: artistFilter || undefined,
         search: search || undefined,
       }),
+      window.musictrail.getTracks({ rootPath: targetRoot }),
       window.musictrail.getPlaylists(targetRoot),
     ]);
-    setTracks(tracksRes.tracks);
-    setArtists(tracksRes.artists);
+    setTracks(filteredRes.tracks);
+    setArtists(filteredRes.artists);
+    setAllTracks(fullRes.tracks);
     setSavedPlaylists(playlistsRes.playlists);
   };
 
@@ -135,13 +160,10 @@ export function App() {
         setAiProvider(status.active_provider);
         setAiModel(status.active_model);
       })
-      .catch(() => {
-        // Non-fatal if LLM status check fails
-      });
+      .catch(() => {});
+
     if (rootPath) {
-      void loadLibraryData(rootPath).catch(() => {
-        // Library might need initial scan or re-authorization
-      });
+      void loadLibraryData(rootPath).catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendReady]);
@@ -158,9 +180,7 @@ export function App() {
         setTracks(res.tracks);
         setArtists(res.artists);
       })
-      .catch(() => {
-        // Ignore if not scanned yet
-      });
+      .catch(() => {});
   }, [backendReady, rootPath, selectedArtist, searchQuery]);
 
   const handlePickFolder = async () => {
@@ -172,6 +192,7 @@ export function App() {
     setSelectedIds(new Set());
     setOpenedPlaylist(null);
     await handleScan(chosen);
+    setActiveSection("library");
   };
 
   const handleScan = async (targetRoot = rootPath) => {
@@ -211,46 +232,54 @@ export function App() {
     });
   };
 
-  const handleSelectTopFiltered = () => {
-    invalidatePreview("Selection changed. Please generate a fresh playlist preview.");
-    const next = new Set<string>();
-    for (const track of tracks.slice(0, Math.max(1, targetCount))) {
-      next.add(track.track_id);
-    }
-    setSelectedIds(next);
-  };
-
   const handlePlaylistNameChange = (name: string) => {
     invalidatePreview("Playlist name changed. Please generate a fresh playlist preview.");
     setPlaylistName(name);
   };
 
-  const handleTargetCountChange = (count: number) => {
+  const handleTargetCountChange = (count: string) => {
     invalidatePreview("Target count changed. Please generate a fresh playlist preview.");
     setTargetCount(count);
   };
 
-  const handlePreviewPlaylist = async () => {
+  const requestPlaylistPreview = async (
+    nameOverride?: string,
+    idsOverride?: string[]
+  ) => {
     if (!rootPath) return;
+    const ids = idsOverride ?? Array.from(selectedIds);
+    if (ids.length === 0) {
+      setStatusMessage({
+        kind: "error",
+        text: "Select at least 1 track before previewing a playlist.",
+      });
+      return;
+    }
+    const effectiveName = (nameOverride ?? playlistName).trim() || "New Playlist";
+    const parsedTarget = Number.parseInt(targetCount, 10);
+    const effectiveTarget =
+      Number.isFinite(parsedTarget) && parsedTarget >= 1 ? parsedTarget : ids.length;
+
     const requestId = ++previewRequestSeq.current;
     setStatusMessage(null);
+    setModalError(null);
     setConfirmReplace(false);
     try {
       const res = await window.musictrail.previewPlaylist({
         rootPath,
-        name: playlistName,
-        trackIds: Array.from(selectedIds),
-        targetCount,
+        name: effectiveName,
+        trackIds: ids,
+        targetCount: effectiveTarget,
       });
       if (requestId !== previewRequestSeq.current) {
-        void window.musictrail.rejectProposal(res.proposal_id).catch(() => { });
+        void window.musictrail.rejectProposal(res.proposal_id).catch(() => {});
         return;
       }
+      setPlaylistName(res.name);
+      setModalPlaylistName(res.name);
       setPreview(res);
     } catch (err) {
-      if (requestId !== previewRequestSeq.current) {
-        return;
-      }
+      if (requestId !== previewRequestSeq.current) return;
       setStatusMessage({
         kind: "error",
         text: err instanceof Error ? err.message : "Preview failed.",
@@ -258,12 +287,35 @@ export function App() {
     }
   };
 
-  const handleRejectPreview = async () => {
+  const handleRemoveTrackFromModal = async (trackId: string) => {
+    const nextIds = Array.from(selectedIds).filter((id) => id !== trackId);
+    setSelectedIds(new Set(nextIds));
+    if (nextIds.length === 0) {
+      if (preview) {
+        await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+      }
+      setPreview((prev) => (prev ? { ...prev, tracks: [], matched_count: 0 } : null));
+      return;
+    }
+    await requestPlaylistPreview(modalPlaylistName, nextIds);
+  };
+
+  const handleEditSelection = () => {
     if (preview) {
-      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => { });
+      void window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
     }
     setPreview(null);
     setConfirmReplace(false);
+    setModalError(null);
+  };
+
+  const handleRejectPreview = async () => {
+    if (preview) {
+      await window.musictrail.rejectProposal(preview.proposal_id).catch(() => {});
+    }
+    setPreview(null);
+    setConfirmReplace(false);
+    setModalError(null);
     setStatusMessage({
       kind: "warning",
       text: "Preview rejected. No playlist files were written to disk.",
@@ -273,13 +325,12 @@ export function App() {
   const handleApprovePlaylist = async () => {
     if (!rootPath || !preview || preview.tracks.length === 0) return;
     if (preview.existing_playlist && !confirmReplace) {
-      setStatusMessage({
-        kind: "error",
-        text: "Please confirm replacing the existing playlist before approving.",
-      });
+      setModalError("Please confirm replacing the existing playlist before approving.");
       return;
     }
 
+    setCreatingPlaylist(true);
+    setModalError(null);
     try {
       const res = await window.musictrail.createPlaylist({
         proposalId: preview.proposal_id,
@@ -302,11 +353,11 @@ export function App() {
         name: res.playlist.name,
       });
       setOpenedPlaylist(detail);
+      setActiveSection("playlists");
     } catch (err) {
-      setStatusMessage({
-        kind: "error",
-        text: err instanceof Error ? err.message : "Failed to save playlist.",
-      });
+      setModalError(err instanceof Error ? err.message : "Failed to save playlist.");
+    } finally {
+      setCreatingPlaylist(false);
     }
   };
 
@@ -326,6 +377,84 @@ export function App() {
     }
   };
 
+  const handleOpenPlaylistsFolder = async () => {
+    if (!rootPath) return;
+    try {
+      await window.musictrail.openPlaylistsFolder(rootPath);
+    } catch (err) {
+      setStatusMessage({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not open Playlists folder.",
+      });
+    }
+  };
+
+  // Playback queue controls
+  const startPlayback = (track: CurrentTrack, queueSource: CurrentTrack[]) => {
+    setPlayQueue(queueSource);
+    setCurrentTrack(track);
+  };
+
+  const currentQueueIndex = useMemo(() => {
+    if (!currentTrack) return -1;
+    return playQueue.findIndex((t) => t.track_id === currentTrack.track_id);
+  }, [currentTrack, playQueue]);
+
+  const handlePrevTrack = () => {
+    if (playQueue.length === 0 || currentQueueIndex < 0) return;
+    const prevIdx =
+      currentQueueIndex > 0 ? currentQueueIndex - 1 : playQueue.length - 1;
+    setCurrentTrack(playQueue[prevIdx]);
+  };
+
+  const handleNextTrack = () => {
+    if (playQueue.length === 0 || currentQueueIndex < 0) return;
+    if (shuffle && playQueue.length > 1) {
+      let randIdx = currentQueueIndex;
+      while (randIdx === currentQueueIndex) {
+        randIdx = Math.floor(Math.random() * playQueue.length);
+      }
+      setCurrentTrack(playQueue[randIdx]);
+      return;
+    }
+    const nextIdx = (currentQueueIndex + 1) % playQueue.length;
+    setCurrentTrack(playQueue[nextIdx]);
+  };
+
+  const handleTrackEnded = () => {
+    if (playQueue.length === 0 || currentQueueIndex < 0) return;
+    if (currentQueueIndex < playQueue.length - 1 || repeatMode === "all" || shuffle) {
+      handleNextTrack();
+    }
+  };
+
+  // Derived Artists, Albums, and Recently Added views from real backend data
+  const artistStats = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of allTracks) {
+      map.set(t.artist, (map.get(t.artist) ?? 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [allTracks]);
+
+  const albumStats = useMemo(() => {
+    const map = new Map<string, { artist: string; count: number }>();
+    for (const t of allTracks) {
+      const existing = map.get(t.album);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(t.album, { artist: t.artist, count: 1 });
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [allTracks]);
+
+  const recentTracks = useMemo(() => {
+    return [...allTracks].sort((a, b) => b.mtime_ns - a.mtime_ns).slice(0, 50);
+  }, [allTracks]);
+
+  // Stage 2 AI handlers
   const handleProviderChange = (nextProvider: LLMProviderName) => {
     testConnSeq.current += 1;
     commandSeq.current += 1;
@@ -418,98 +547,345 @@ export function App() {
   const activeKeyConfigured =
     llmStatus?.providers[aiProvider]?.key_configured ?? false;
 
+  const renderEmptyOnboarding = () => (
+    <section className="empty-hero" data-testid="empty-onboarding">
+      <div className="brand-icon" style={{ width: 44, height: 44 }}>
+        <Music2 size={22} />
+      </div>
+      <h2>Welcome to MusicTrail AI</h2>
+      <p className="muted" style={{ fontSize: 14, lineHeight: 1.5, margin: 0 }}>
+        Select a local music folder to index your library read-only, play tracks
+        with full seeking, and create UTF-8 M3U8 playlists with explicit approval.
+      </p>
+      <div className="banner" style={{ width: "100%" }}>
+        <strong>Supported Audio Formats:</strong> MP3, FLAC, WAV, OGG, OPUS
+        <div className="muted" style={{ marginTop: 4 }}>
+          Unsupported formats (such as M4A/AAC/WMA) and corrupted files are
+          reported transparently without modifying your collection.
+        </div>
+      </div>
+      <button
+        type="button"
+        className="primary"
+        disabled={!backendReady || scanning}
+        onClick={() => void handlePickFolder()}
+      >
+        <FolderOpen size={16} />
+        <span>Select Music Folder</span>
+      </button>
+    </section>
+  );
+
   return (
-    <div className="app-shell">
-      <LibrarySelector
-        rootPath={rootPath}
+    <div className="app-layout">
+      <Sidebar
+        activeSection={activeSection}
         backendReady={backendReady}
         backendError={backendError}
-        scanning={scanning}
-        onPickFolder={() => void handlePickFolder()}
-        onRescan={() => void handleScan()}
+        onSelectSection={setActiveSection}
       />
 
-      <div style={{ padding: "12px 20px 0" }}>
-        <CommandCenter
+      <div className="workspace-area">
+        <LibrarySelector
+          sectionTitle={SECTION_TITLES[activeSection]}
+          rootPath={rootPath}
           backendReady={backendReady}
-          activeProvider={aiProvider}
-          activeModel={aiModel}
-          keyConfigured={activeKeyConfigured}
-          connectionStatus={aiConnectionStatus}
-          command={aiCommand}
-          submitting={aiSubmitting}
-          decision={aiDecision}
-          error={aiError}
-          onCommandChange={setAiCommand}
-          onSubmit={() => void handleSubmitAiCommand()}
-          onClear={handleClearAiCommand}
+          scanning={scanning}
+          onPickFolder={() => void handlePickFolder()}
+          onRescan={() => void handleScan()}
         />
+
+        <div className="content-scroll">
+          {activeSection === "home" && (
+            <>
+              {!rootPath ? (
+                renderEmptyOnboarding()
+              ) : (
+                <>
+                  <div className="cards-grid">
+                    <div className="stat-card">
+                      <span className="muted">Indexed Tracks</span>
+                      <span className="stat-val">{allTracks.length}</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="muted">Artists</span>
+                      <span className="stat-val">{artistStats.length}</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="muted">Albums</span>
+                      <span className="stat-val">{albumStats.length}</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="muted">Saved Playlists</span>
+                      <span className="stat-val">{savedPlaylists.length}</span>
+                    </div>
+                  </div>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => setActiveSection("library")}
+                    >
+                      Browse My Library
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("playlists")}
+                    >
+                      <ListMusic size={15} />
+                      <span>Manage Playlists</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-btn"
+                      onClick={() => setActiveSection("assistant")}
+                    >
+                      <Sparkles size={15} />
+                      <span>Open AI Assistant</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {activeSection === "library" &&
+            (!rootPath ? (
+              renderEmptyOnboarding()
+            ) : (
+              <TrackTable
+                rootPath={rootPath}
+                scanning={scanning}
+                tracks={tracks}
+                artists={artists}
+                selectedArtist={selectedArtist}
+                searchQuery={searchQuery}
+                selectedIds={selectedIds}
+                currentTrackId={currentTrack?.track_id}
+                scanSummary={scanSummary}
+                statusMessage={statusMessage}
+                onArtistChange={setSelectedArtist}
+                onSearchChange={setSearchQuery}
+                onToggleTrack={toggleTrackSelection}
+                onClearSelection={() => {
+                  invalidatePreview();
+                  setSelectedIds(new Set());
+                }}
+                onOpenPlaylistModal={() => void requestPlaylistPreview()}
+                onPlayTrack={(track) => startPlayback(track, tracks)}
+              />
+            ))}
+
+          {activeSection === "artists" &&
+            (!rootPath ? (
+              renderEmptyOnboarding()
+            ) : (
+              <section className="panel">
+                <div className="panel-header">
+                  <h3>Artists ({artistStats.length})</h3>
+                </div>
+                <div className="card-body">
+                  {artistStats.length === 0 ? (
+                    <span className="muted">No artists indexed yet.</span>
+                  ) : (
+                    <div className="cards-grid">
+                      {artistStats.map(([artist, count]) => (
+                        <button
+                          key={artist}
+                          type="button"
+                          className="list-item"
+                          onClick={() => {
+                            setSelectedArtist(artist);
+                            setSearchQuery("");
+                            setActiveSection("library");
+                          }}
+                        >
+                          <span style={{ fontWeight: 500 }}>{artist}</span>
+                          <span className="muted">{count} track(s)</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            ))}
+
+          {activeSection === "albums" &&
+            (!rootPath ? (
+              renderEmptyOnboarding()
+            ) : (
+              <section className="panel">
+                <div className="panel-header">
+                  <h3>Albums ({albumStats.length})</h3>
+                </div>
+                <div className="card-body">
+                  {albumStats.length === 0 ? (
+                    <span className="muted">No albums indexed yet.</span>
+                  ) : (
+                    <div className="cards-grid">
+                      {albumStats.map(([album, info]) => (
+                        <button
+                          key={album}
+                          type="button"
+                          className="list-item"
+                          onClick={() => {
+                            setSelectedArtist("");
+                            setSearchQuery(album);
+                            setActiveSection("library");
+                          }}
+                        >
+                          <div style={{ textAlign: "left" }}>
+                            <div style={{ fontWeight: 500 }}>{album}</div>
+                            <div className="muted">{info.artist}</div>
+                          </div>
+                          <span className="muted">{info.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            ))}
+
+          {activeSection === "recent" &&
+            (!rootPath ? (
+              renderEmptyOnboarding()
+            ) : (
+              <section className="panel">
+                <div className="panel-header">
+                  <h3>Recently Added ({recentTracks.length})</h3>
+                </div>
+                <div className="card-body">
+                  {recentTracks.length === 0 ? (
+                    <span className="muted">No tracks indexed yet.</span>
+                  ) : (
+                    recentTracks.map((t) => (
+                      <div key={t.track_id} className="list-item">
+                        <div>
+                          <div style={{ fontWeight: 500 }}>{t.title}</div>
+                          <div className="muted">
+                            {t.artist} • {t.album}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => startPlayback(t, recentTracks)}
+                        >
+                          Play
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            ))}
+
+          {activeSection === "playlists" &&
+            (!rootPath ? (
+              renderEmptyOnboarding()
+            ) : (
+              <>
+                {statusMessage && (
+                  <div className={`banner ${statusMessage.kind}`} role="status">
+                    {statusMessage.text}
+                  </div>
+                )}
+                <PlaylistBuilder
+                  rootPath={rootPath}
+                  playlistName={playlistName}
+                  targetCount={targetCount}
+                  selectedCount={selectedCount}
+                  onNameChange={handlePlaylistNameChange}
+                  onTargetCountChange={handleTargetCountChange}
+                  onPreview={() => void requestPlaylistPreview()}
+                />
+                <SavedPlaylists
+                  rootPath={rootPath}
+                  playlists={savedPlaylists}
+                  openedPlaylist={openedPlaylist}
+                  onOpenPlaylist={(name) => void handleOpenPlaylist(name)}
+                  onOpenFolder={() => void handleOpenPlaylistsFolder()}
+                  onPlayEntry={(entry) =>
+                    startPlayback(entry, [entry])
+                  }
+                />
+              </>
+            ))}
+
+          {activeSection === "assistant" && (
+            <CommandCenter
+              backendReady={backendReady}
+              activeProvider={aiProvider}
+              activeModel={aiModel}
+              keyConfigured={activeKeyConfigured}
+              connectionStatus={aiConnectionStatus}
+              command={aiCommand}
+              submitting={aiSubmitting}
+              decision={aiDecision}
+              error={aiError}
+              onCommandChange={setAiCommand}
+              onSubmit={() => void handleSubmitAiCommand()}
+              onClear={handleClearAiCommand}
+            />
+          )}
+
+          {activeSection === "settings" && (
+            <>
+              <section className="panel">
+                <div className="panel-header">
+                  <h3>Music Library Location</h3>
+                </div>
+                <div className="card-body">
+                  <div className="muted">
+                    Current folder:{" "}
+                    <code>{rootPath || "No folder selected"}</code>
+                  </div>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      onClick={() => void handlePickFolder()}
+                      disabled={!backendReady || scanning}
+                    >
+                      Change Music Folder
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <AISettings
+                llmStatus={llmStatus}
+                provider={aiProvider}
+                model={aiModel}
+                testing={aiTesting}
+                testMessage={aiTestMessage}
+                onProviderChange={handleProviderChange}
+                onModelChange={handleModelChange}
+                onTestConnection={() => void handleTestAiConnection()}
+              />
+            </>
+          )}
+        </div>
       </div>
 
-      <main className="main-grid">
-        <TrackTable
-          rootPath={rootPath}
-          tracks={tracks}
-          artists={artists}
-          selectedArtist={selectedArtist}
-          searchQuery={searchQuery}
-          selectedIds={selectedIds}
-          targetCount={targetCount}
-          scanSummary={scanSummary}
-          statusMessage={statusMessage}
-          onArtistChange={setSelectedArtist}
-          onSearchChange={setSearchQuery}
-          onSelectTopFiltered={handleSelectTopFiltered}
-          onToggleTrack={toggleTrackSelection}
-          onPlayTrack={(track) =>
-            setCurrentTrack({
-              track_id: track.track_id,
-              title: track.title,
-              artist: track.artist,
-            })
-          }
+      {preview && (
+        <PlaylistPreviewModal
+          preview={preview}
+          editableName={modalPlaylistName}
+          confirmReplace={confirmReplace}
+          creating={creatingPlaylist}
+          validationError={modalError}
+          onNameChange={(next) => {
+            setModalPlaylistName(next);
+            setPlaylistName(next);
+          }}
+          onRefreshPreview={() => void requestPlaylistPreview(modalPlaylistName)}
+          onRemoveTrack={(id) => void handleRemoveTrackFromModal(id)}
+          onConfirmReplaceChange={setConfirmReplace}
+          onApprove={() => void handleApprovePlaylist()}
+          onEditSelection={handleEditSelection}
+          onReject={() => void handleRejectPreview()}
         />
-
-        <aside className="sidebar-stack">
-          <PlaylistBuilder
-            rootPath={rootPath}
-            playlistName={playlistName}
-            targetCount={targetCount}
-            selectedCount={selectedCount}
-            onNameChange={handlePlaylistNameChange}
-            onTargetCountChange={handleTargetCountChange}
-            onPreview={() => void handlePreviewPlaylist()}
-          >
-            {preview && (
-              <PlaylistPreview
-                preview={preview}
-                confirmReplace={confirmReplace}
-                onConfirmReplaceChange={setConfirmReplace}
-                onApprove={() => void handleApprovePlaylist()}
-                onReject={() => void handleRejectPreview()}
-              />
-            )}
-          </PlaylistBuilder>
-
-          <SavedPlaylists
-            playlists={savedPlaylists}
-            openedPlaylist={openedPlaylist}
-            onOpenPlaylist={(name) => void handleOpenPlaylist(name)}
-            onPlayEntry={(entry) => setCurrentTrack(entry)}
-          />
-
-          <AISettings
-            llmStatus={llmStatus}
-            provider={aiProvider}
-            model={aiModel}
-            testing={aiTesting}
-            testMessage={aiTestMessage}
-            onProviderChange={handleProviderChange}
-            onModelChange={handleModelChange}
-            onTestConnection={() => void handleTestAiConnection()}
-          />
-        </aside>
-      </main>
+      )}
 
       <AudioPlayer
         currentTrack={currentTrack}
@@ -517,6 +893,19 @@ export function App() {
           currentTrack
             ? window.musictrail.getTrackAudioUrl(currentTrack.track_id)
             : undefined
+        }
+        hasPrev={playQueue.length > 1}
+        hasNext={playQueue.length > 1}
+        shuffle={shuffle}
+        repeatMode={repeatMode}
+        onPrev={handlePrevTrack}
+        onNext={handleNextTrack}
+        onEnded={handleTrackEnded}
+        onToggleShuffle={() => setShuffle((s) => !s)}
+        onCycleRepeat={() =>
+          setRepeatMode((m) =>
+            m === "off" ? "all" : m === "all" ? "one" : "off"
+          )
         }
       />
     </div>
