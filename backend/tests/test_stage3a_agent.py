@@ -139,7 +139,7 @@ def test_stage3a_search_play_selection_and_memory_persistence(tmp_path: Path, mo
     assert d1["activity"]["selected_action"] == "search_local_tracks"
     assert d1["activity"]["goal_satisfied"] is True
 
-    # Turn 2: Play first one
+    # Turn 2: Play first one -> must await playback confirmation (goal_satisfied=False until ack)
     r2 = client.post(
         "/api/agent/run",
         headers=headers,
@@ -147,8 +147,24 @@ def test_stage3a_search_play_selection_and_memory_persistence(tmp_path: Path, mo
     )
     assert r2.status_code == 200
     d2 = r2.json()
-    assert d2["playback_track"] is not None
-    assert d2["playback_track"]["track_id"] == d1["tracks"][0]["track_id"]
+    assert d2["playback_command"] is not None
+    assert d2["playback_command"]["track"]["track_id"] == d1["tracks"][0]["track_id"]
+    assert d2["activity"]["execution_status"] == "awaiting_playback_confirmation"
+    assert d2["activity"]["goal_satisfied"] is False
+
+    # Confirm playback via /api/agent/playback-ack
+    ack = client.post(
+        "/api/agent/playback-ack",
+        headers=headers,
+        json={
+            "thread_id": thread_id,
+            "request_id": d2["playback_command"]["request_id"],
+            "status": "playing",
+            "track": d2["playback_command"]["track"],
+        },
+    )
+    assert ack.status_code == 200
+    assert ack.json()["goal_satisfied"] is True
 
     # Turn 3: Add all to selection
     r3 = client.post(
