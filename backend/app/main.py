@@ -51,6 +51,8 @@ MIME_BY_EXT = {
     ".mp3": "audio/mpeg",
     ".flac": "audio/flac",
     ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
 }
 
 FORBIDDEN_ROOT_NAMES = {"windows", "program files", "program files (x86)"}
@@ -218,10 +220,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "library_id": library_id,
             "root_path": report.root_path,
+            "total_files_discovered": report.total_files_discovered,
+            "audio_files_discovered": report.audio_files_discovered,
             "tracks_indexed": len(report.tracks),
             "artists": artists,
             "unsupported_files": report.unsupported_files,
             "corrupt_files": report.corrupt_files,
+            "permission_errors": report.permission_errors,
             "skipped_items": report.skipped_items,
             "duration_ms": report.duration_ms,
         }

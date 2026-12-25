@@ -11,12 +11,10 @@ from typing import Any
 
 import mutagen
 
-SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".wav"}
+SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".wav", ".ogg", ".opus"}
 UNSUPPORTED_AUDIO_EXTENSIONS = {
     ".aac",
     ".m4a",
-    ".ogg",
-    ".opus",
     ".wma",
     ".aiff",
     ".aif",
@@ -46,9 +44,12 @@ class ScanReport:
     """Summary of a read-only library scan."""
 
     root_path: str
+    total_files_discovered: int = 0
+    audio_files_discovered: int = 0
     tracks: list[dict[str, Any]] = field(default_factory=list)
     unsupported_files: list[dict[str, str]] = field(default_factory=list)
     corrupt_files: list[dict[str, str]] = field(default_factory=list)
+    permission_errors: list[dict[str, str]] = field(default_factory=list)
     skipped_items: list[dict[str, str]] = field(default_factory=list)
     duration_ms: int = 0
 
@@ -90,7 +91,12 @@ def _first_tag(tags: Any, keys: tuple[str, ...], default: str) -> str:
 
 def _extract_metadata(file_path: Path) -> tuple[str, str, str, float]:
     """Read audio metadata safely using mutagen without modifying the file."""
-    audio = mutagen.File(str(file_path), easy=True)
+    audio = None
+    try:
+        audio = mutagen.File(str(file_path), easy=True)
+    except Exception:
+        audio = None
+
     if audio is None:
         audio = mutagen.File(str(file_path), easy=False)
     if audio is None:
@@ -109,7 +115,7 @@ def _extract_metadata(file_path: Path) -> tuple[str, str, str, float]:
 
 
 def scan_directory(root_dir: str | Path) -> ScanReport:
-    """Perform a read-only recursive scan of root_dir for MP3, FLAC, and WAV files."""
+    """Perform a read-only recursive scan of root_dir for supported audio files."""
     start_ns = time.perf_counter_ns()
     root_path = Path(root_dir)
     if not root_path.exists() or not root_path.is_dir():
@@ -136,8 +142,11 @@ def scan_directory(root_dir: str | Path) -> ScanReport:
 
         try:
             entries = list(os.scandir(resolved_dir))
-        except (PermissionError, OSError) as exc:
-            report.skipped_items.append({"path": str(resolved_dir), "reason": f"permission_or_io: {exc}"})
+        except PermissionError as exc:
+            report.permission_errors.append({"path": str(resolved_dir), "reason": f"permission_error: {exc}"})
+            return
+        except OSError as exc:
+            report.skipped_items.append({"path": str(resolved_dir), "reason": f"io_error: {exc}"})
             return
 
         for entry in entries:
@@ -174,6 +183,7 @@ def scan_directory(root_dir: str | Path) -> ScanReport:
                 continue
 
             # Regular file checks
+            report.total_files_discovered += 1
             if not _is_within_root(entry_path, resolved_root):
                 report.skipped_items.append({"path": entry.path, "reason": "outside_allowed_root"})
                 continue
@@ -190,17 +200,19 @@ def scan_directory(root_dir: str | Path) -> ScanReport:
                 continue
 
             if ext in UNSUPPORTED_AUDIO_EXTENSIONS:
+                report.audio_files_discovered += 1
                 report.unsupported_files.append({"rel_path": rel_posix, "ext": ext})
                 continue
 
             if ext not in SUPPORTED_EXTENSIONS:
                 continue
 
+            report.audio_files_discovered += 1
             try:
                 stat = entry.stat(follow_symlinks=True)
                 title, artist, album, duration = _extract_metadata(entry_path)
             except PermissionError as exc:
-                report.skipped_items.append({"path": rel_posix, "reason": f"permission_error: {exc}"})
+                report.permission_errors.append({"path": rel_posix, "reason": f"permission_error: {exc}"})
                 continue
             except Exception as exc:
                 report.corrupt_files.append({"rel_path": rel_posix, "error": str(exc)})
