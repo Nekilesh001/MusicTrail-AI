@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Stage 2.1 (Strict Action Parameter Schemas):** Replaced generic `parameters` dict validation with per-action Pydantic models (`extra="forbid"`, `StrictStr`, `StrictInt`, explicit boundaries) in `backend/app/llm/schemas.py`, blocking unexpected fields, wrong types, approval/replacement flags, and unhandled `TypeError` on invalid `organize_library` strategies.
+- **Stage 2.1 (Provider Config Consistency):** Added shared `resolve_provider_name()` validator in `backend/app/llm/provider_factory.py` so both `get_llm_status()` and `create_provider()` reject unsupported providers without silent fallback.
+- **Stage 2.1 (Frontend Async & Connection State):** Reset `aiConnectionStatus` to `"untested"` on provider or model ID changes and added request sequence guards (`testConnSeq`, `commandSeq`) in `frontend/src/App.tsx` to discard stale in-flight responses.
+- **Stage 2.1 (Tests & Docs):** Added `backend/tests/test_stage2_1_regressions.py` and frontend Vitest coverage in `frontend/src/App.test.tsx`.
+
 ### Added
 - **Stage 2 (LLM Providers):** Implemented `backend/app/llm/` (`base.py`, `groq_provider.py`, `nvidia_provider.py`, `provider_factory.py`, `schemas.py`, `prompts.py`) supporting Groq and NVIDIA OpenAI-compatible endpoints, Pydantic validation, timeouts, `Retry-After` rate-limit handling, and secret-free `.env` loading.
 - **Stage 2 (AI Command Center & Settings):** Added `CommandCenter.tsx`, `AISettings.tsx`, backend `/api/llm/status`, `/api/llm/test-connection`, `/api/llm/command` endpoints, and Electron preload IPC bindings.

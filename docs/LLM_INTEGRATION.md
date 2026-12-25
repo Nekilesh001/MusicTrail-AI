@@ -23,7 +23,8 @@ The model responds with a single JSON object containing `user_intent`, `selected
 
 Raw text from an LLM is untrusted. `parse_structured_decision()` strips any accidental markdown code fences, parses JSON, and validates it with `StructuredDecision` (`backend/app/llm/schemas.py`):
 - Unknown fields (`extra="forbid"`) and unknown `selected_action` names are rejected with `LLMResponseError` (HTTP `422`).
-- Dangerous parameter keys (`shell`, `sql`, `code`, `command`, `script`, `file_path`) are explicitly blocked.
+- Each of the 8 actions has its own strict Pydantic parameter model (`ACTION_PARAM_MODELS`) using `extra="forbid"`, `StrictStr`, and `StrictInt`.
+- Unexpected fields (such as LLM-supplied `allow_replace`, `approved`, or `file_path`), wrong types (such as `artist: 123` or `strategy: []`), and out-of-range counts are rejected with controlled validation errors.
 - Action-specific rules (such as `validate_playlist_name` for `create_playlist`) run automatically.
 
 ## 4. How the Application Controls LLM Permissions
