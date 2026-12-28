@@ -1482,12 +1482,13 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         if result_count == 0:
                             goal_satisfied = False
                             execution_status = "insufficient_results"
-                            assistant_message = "No online metadata matches found on MusicBrainz."
+                            assistant_message = "No online metadata matches found."
                         elif remaining_count > 0 and decision.target_count is not None:
                             goal_satisfied = False
                             execution_status = "insufficient_results"
+                            note_suffix = f" ({res_mb['status_note']})" if res_mb.get("status_note") else ""
                             assistant_message = (
-                                f"Found {matched_count} of {req_qty} online metadata match(es) on MusicBrainz."
+                                f"Found {matched_count} of {req_qty} online metadata match(es) via {res_mb.get('provider', 'MusicBrainz')}{note_suffix}."
                             )
                             clarification_options = ["Accept available results", "Cancel"]
                             clarification_actions = [
@@ -1497,8 +1498,10 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         else:
                             goal_satisfied = True
                             execution_status = "completed"
+                            note_suffix = f" ({res_mb['status_note']})" if res_mb.get("status_note") else ""
+                            cache_note = " (from cache)" if res_mb.get("from_cache") and not res_mb.get("stale") else ""
                             assistant_message = (
-                                f"Found {result_count} online metadata match(es) on MusicBrainz. "
+                                f"Found {result_count} online metadata match(es) via {res_mb.get('provider', 'MusicBrainz')}{cache_note}{note_suffix}. "
                                 f"Select a candidate below to inspect or play if available locally."
                             )
                         step_outcome = assistant_message

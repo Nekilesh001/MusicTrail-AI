@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Compass, ExternalLink, FolderPlus, Inbox, RotateCcw, Search, Upload } from "lucide-react";
 
 interface DiscoverViewProps {
@@ -9,26 +9,61 @@ export function DiscoverView({ rootPath }: DiscoverViewProps) {
   const [title, setTitle] = useState("");
   const [artist, setArtist] = useState("");
   const [loading, setLoading] = useState(false);
+  const [progressStage, setProgressStage] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [artistDetail, setArtistDetail] = useState<Record<string, unknown> | null>(null);
+  const activeReqId = useRef(0);
 
   const handleSearch = async () => {
+    const reqId = ++activeReqId.current;
     setLoading(true);
+    setProgressStage("Searching online...");
+    setStatusNote(null);
     setError(null);
     setArtistDetail(null);
+
+    const waitTimer = window.setTimeout(() => {
+      if (activeReqId.current === reqId) setProgressStage("Waiting for provider...");
+    }, 1200);
+    const retryTimer = window.setTimeout(() => {
+      if (activeReqId.current === reqId) setProgressStage("Retrying request...");
+    }, 3200);
+
     try {
       const res = await window.musictrail.discoverSearch?.({
         title: title.trim() || undefined,
         artist: artist.trim() || undefined,
         rootPath: rootPath || undefined,
       });
+      if (activeReqId.current !== reqId) return;
       setItems(res?.items || []);
+      if (res?.status_note) {
+        setStatusNote(res.status_note);
+      } else if (res?.from_cache) {
+        setStatusNote("Using cached results...");
+      } else if (res?.provider) {
+        setStatusNote(`Loaded from ${res.provider}.`);
+      }
     } catch (err) {
+      if (activeReqId.current !== reqId) return;
       setError(err instanceof Error ? err.message : "Discovery search failed.");
     } finally {
-      setLoading(false);
+      window.clearTimeout(waitTimer);
+      window.clearTimeout(retryTimer);
+      if (activeReqId.current === reqId) {
+        setLoading(false);
+        setProgressStage(null);
+      }
     }
+  };
+
+  const handleCancelSearch = () => {
+    activeReqId.current += 1;
+    setLoading(false);
+    setProgressStage(null);
+    setStatusNote("Search cancelled.");
   };
 
   const handleInspectArtist = async (artistName: string) => {
@@ -65,11 +100,29 @@ export function DiscoverView({ rootPath }: DiscoverViewProps) {
           />
           <button type="button" className="primary" onClick={() => void handleSearch()} disabled={loading}>
             <Search size={14} />
-            <span>{loading ? "Searching..." : "Search Metadata"}</span>
+            <span>{loading ? progressStage || "Searching online..." : "Search Metadata"}</span>
           </button>
+          {loading && (
+            <button type="button" onClick={handleCancelSearch}>
+              Cancel
+            </button>
+          )}
         </div>
 
-        {error && <div className="banner error">{error}</div>}
+        {progressStage && (
+          <div className="banner" role="status" data-testid="discovery-progress">
+            {progressStage}
+          </div>
+        )}
+        {statusNote && !progressStage && <div className="banner">{statusNote}</div>}
+        {error && (
+          <div className="banner error" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span>{error}</span>
+            <button type="button" onClick={() => void handleSearch()}>
+              Retry
+            </button>
+          </div>
+        )}
 
         {artistDetail && (
           <div className="banner" data-testid="artist-explorer-card">

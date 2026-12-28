@@ -489,7 +489,16 @@ export interface MusicTrailAPI {
     album?: string;
     rootPath?: string;
     limit?: number;
-  }) => Promise<{ items: Array<Record<string, unknown>>; ambiguous: boolean; requires_clarification: boolean }>;
+  }) => Promise<{
+    items: Array<Record<string, unknown>>;
+    ambiguous: boolean;
+    requires_clarification: boolean;
+    from_cache?: boolean;
+    stale?: boolean;
+    fallback_used?: boolean;
+    provider?: string;
+    status_note?: string;
+  }>;
   discoverArtist?: (args: { name?: string; mbid?: string }) => Promise<Record<string, unknown>>;
   listInbox?: (statusFilter?: string) => Promise<{ items: Array<Record<string, unknown>>; watch: { watching: boolean; watched_folder: string | null } }>;
   importInboxFiles?: (args: { filePaths: string[]; rootPath?: string }) => Promise<{ imported: Array<Record<string, unknown>> }>;

@@ -1423,18 +1423,25 @@ def list_inbox_items(
     return out
 
 
-def get_metadata_cache(conn: sqlite3.Connection, cache_key: str) -> dict[str, Any] | None:
+def get_metadata_cache(
+    conn: sqlite3.Connection,
+    cache_key: str,
+    *,
+    allow_stale: bool = False,
+) -> dict[str, Any] | None:
     row = conn.execute(
         "SELECT payload_json, expires_at FROM metadata_cache WHERE cache_key = ?",
         (cache_key,),
     ).fetchone()
     if not row:
         return None
-    if str(row["expires_at"]) <= utc_now_iso():
-        conn.execute("DELETE FROM metadata_cache WHERE cache_key = ?", (cache_key,))
-        conn.commit()
+    is_expired = str(row["expires_at"]) <= utc_now_iso()
+    if is_expired and not allow_stale:
         return None
-    return json.loads(str(row["payload_json"]))
+    payload = json.loads(str(row["payload_json"]))
+    if is_expired and allow_stale and isinstance(payload, dict):
+        return {**payload, "stale": True}
+    return payload
 
 
 def set_metadata_cache(
