@@ -6,6 +6,120 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ANALYSIS_VERSION = 1
+CLASSIFICATION_VERSION = 2
+
+SUPPORTED_LANGUAGES: tuple[str, ...] = (
+    "English",
+    "Tamil",
+    "Hindi",
+    "Malayalam",
+    "Telugu",
+    "Kannada",
+    "Japanese",
+    "Korean",
+    "Unknown",
+)
+
+LANGUAGE_CODE_MAP: dict[str, tuple[str, str]] = {
+    "english": ("English", "en"),
+    "en": ("English", "en"),
+    "eng": ("English", "en"),
+    "tamil": ("Tamil", "ta"),
+    "ta": ("Tamil", "ta"),
+    "tam": ("Tamil", "ta"),
+    "hindi": ("Hindi", "hi"),
+    "hi": ("Hindi", "hi"),
+    "hin": ("Hindi", "hi"),
+    "malayalam": ("Malayalam", "ml"),
+    "ml": ("Malayalam", "ml"),
+    "mal": ("Malayalam", "ml"),
+    "telugu": ("Telugu", "te"),
+    "te": ("Telugu", "te"),
+    "tel": ("Telugu", "te"),
+    "kannada": ("Kannada", "kn"),
+    "kn": ("Kannada", "kn"),
+    "kan": ("Kannada", "kn"),
+    "japanese": ("Japanese", "ja"),
+    "ja": ("Japanese", "ja"),
+    "jpn": ("Japanese", "ja"),
+    "korean": ("Korean", "ko"),
+    "ko": ("Korean", "ko"),
+    "kor": ("Korean", "ko"),
+    "unknown": ("Unknown", "und"),
+    "und": ("Unknown", "und"),
+}
+
+MOOD_SYNONYMS: dict[str, str] = {
+    "love": "Romantic",
+    "romance": "Romantic",
+    "heartbreak": "Sad",
+    "cry": "Sad",
+    "sorrow": "Sad",
+    "chill": "Relaxing",
+    "mellow": "Relaxing",
+    "calm": "Peaceful",
+    "soothing": "Peaceful",
+    "ambient": "Peaceful",
+    "feel": "Emotional",
+    "feels": "Emotional",
+    "touching": "Emotional",
+    "upbeat": "Happy",
+    "cheerful": "Happy",
+    "joy": "Happy",
+    "hype": "Energetic",
+    "energetic": "Energetic",
+    "pump": "Energetic",
+    "workout": "Energetic",
+    "moody": "Melancholic",
+    "gloom": "Melancholic",
+    "ethereal": "Dreamy",
+    "throwback": "Nostalgic",
+    "retro": "Nostalgic",
+    "aggressive": "Intense",
+    "heavy": "Intense",
+    "inspire": "Motivational",
+    "inspiring": "Motivational",
+    "dance": "Party",
+    "club": "Party",
+}
+
+RELATED_MOODS: dict[str, list[tuple[str, float]]] = {
+    "Romantic": [("Emotional", 0.65), ("Dreamy", 0.55)],
+    "Emotional": [("Sad", 0.65), ("Melancholic", 0.60), ("Romantic", 0.55)],
+    "Sad": [("Melancholic", 0.78), ("Emotional", 0.70)],
+    "Melancholic": [("Sad", 0.75), ("Emotional", 0.65), ("Nostalgic", 0.55)],
+    "Relaxing": [("Peaceful", 0.80), ("Dreamy", 0.60)],
+    "Peaceful": [("Relaxing", 0.80), ("Dreamy", 0.55)],
+    "Dreamy": [("Relaxing", 0.65), ("Nostalgic", 0.55)],
+    "Happy": [("Motivational", 0.65), ("Party", 0.60), ("Energetic", 0.55)],
+    "Energetic": [("Party", 0.75), ("Motivational", 0.70), ("Intense", 0.60)],
+    "Intense": [("Dark", 0.70), ("Energetic", 0.65)],
+    "Dark": [("Intense", 0.70), ("Melancholic", 0.55)],
+    "Party": [("Energetic", 0.75), ("Happy", 0.65)],
+    "Motivational": [("Energetic", 0.70), ("Happy", 0.65)],
+    "Nostalgic": [("Melancholic", 0.60), ("Emotional", 0.55), ("Dreamy", 0.55)],
+}
+
+ACTIVITY_SYNONYMS: dict[str, str] = {
+    "night drive": "Late Night Drive",
+    "late-night drive": "Late Night Drive",
+    "late night": "Late Night Drive",
+    "driving": "Late Night Drive",
+    "gym": "Workout",
+    "exercise": "Workout",
+    "running": "Workout",
+    "reading": "Study",
+    "coding": "Focus",
+    "work": "Focus",
+    "sleepy": "Sleep",
+    "bedtime": "Sleep",
+    "relax": "Relaxation",
+    "chill": "Relaxation",
+    "road trip": "Travel",
+    "commute": "Travel",
+    "morning": "Morning",
+    "club": "Party",
+}
 
 MOOD_CATEGORIES: tuple[str, ...] = (
     "Happy",
@@ -102,3 +216,17 @@ class RecommendationItem(BaseModel):
 class TrackClassificationUpdate(BaseModel):
     moods: list[str] = Field(default_factory=list, max_length=15)
     excluded_moods: list[str] = Field(default_factory=list, max_length=15)
+
+
+class TrackLanguageUpdate(BaseModel):
+    language: str = Field(..., min_length=1, max_length=60)
+
+
+class TrackEnrichmentItem(BaseModel):
+    track_id: str
+    language: str = "Unknown"
+    primary_mood: str = "Unknown"
+    secondary_moods: list[str] = Field(default_factory=list, max_length=4)
+    genre: str | None = None
+    activities: list[str] = Field(default_factory=list, max_length=3)
+    evidence_summary: str = ""

@@ -3,13 +3,71 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
+
+from pydantic import ValidationError
 
 from app.music_intelligence.schemas import (
     ACTIVITY_TAGS,
+    LANGUAGE_CODE_MAP,
     MOOD_CATEGORIES,
     AudioFeaturesResult,
+    TrackEnrichmentItem,
 )
+
+_SCRIPT_RANGES: list[tuple[str, str, re.Pattern[str]]] = [
+    ("Tamil", "ta", re.compile(r"[\u0B80-\u0BFF]")),
+    ("Hindi", "hi", re.compile(r"[\u0900-\u097F]")),
+    ("Malayalam", "ml", re.compile(r"[\u0D00-\u0D7F]")),
+    ("Telugu", "te", re.compile(r"[\u0C00-\u0C7F]")),
+    ("Kannada", "kn", re.compile(r"[\u0C80-\u0CFF]")),
+    ("Japanese", "ja", re.compile(r"[\u3040-\u30FF]")),
+    ("Korean", "ko", re.compile(r"[\uAC00-\uD7AF]")),
+]
+
+
+def normalize_language(raw: str | None) -> tuple[str, str]:
+    """Normalize a language name or ISO code to (canonical_name, iso_code)."""
+    if not raw or not raw.strip():
+        return "Unknown", "und"
+    cleaned = raw.strip().lower()
+    if cleaned in LANGUAGE_CODE_MAP:
+        return LANGUAGE_CODE_MAP[cleaned]
+    for key, pair in LANGUAGE_CODE_MAP.items():
+        if key in cleaned and len(key) > 2:
+            return pair
+    return "Unknown", "und"
+
+
+def classify_language_local(
+    track: dict[str, Any],
+    ext_meta: dict[str, str],
+) -> tuple[str, str, float, str]:
+    """Classify track language locally without assuming ASCII means English."""
+    # 1. Reliable embedded language metadata
+    meta_lang = ext_meta.get("language", "").strip()
+    if meta_lang:
+        lang_name, lang_code = normalize_language(meta_lang)
+        if lang_name != "Unknown":
+            return lang_name, lang_code, 0.90, "metadata"
+
+    # 2. Non-Latin Unicode script in title/artist/album (high-signal indicator)
+    text_blob = f"{track.get('title', '')} {track.get('artist', '')} {track.get('album', '')}"
+    for lang_name, lang_code, pattern in _SCRIPT_RANGES:
+        if pattern.search(text_blob):
+            return lang_name, lang_code, 0.85, "metadata"
+
+    # 3. Folder name as a weak hint ONLY (never assume ASCII title/path == English)
+    rel_path = str(track.get("rel_path") or track.get("relative_path") or "").replace("\\", "/")
+    folder_parts = [p.strip().lower() for p in rel_path.split("/")[:-1] if p.strip()]
+    for part in folder_parts:
+        for key, (lang_name, lang_code) in LANGUAGE_CODE_MAP.items():
+            if len(key) > 2 and part == key and lang_name != "Unknown":
+                return lang_name, lang_code, 0.45, "folder_hint"
+
+    # 4. Unknown — never guess English from Latin script
+    return "Unknown", "und", 0.0, "unknown"
 
 _METADATA_MOOD_KEYWORDS: dict[str, list[tuple[str, float]]] = {
     "ambient": [("Peaceful", 0.78), ("Relaxing", 0.76), ("Dreamy", 0.70)],
@@ -163,8 +221,8 @@ def classify_track_hybrid(
 def enrich_tracks_with_llm(
     tracks_payload: list[dict[str, Any]],
     provider: Any,
-) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Opt-in bounded batch LLM mood/activity enrichment (max 10 tracks, metadata+features only)."""
+) -> dict[str, dict[str, Any]]:
+    """Opt-in bounded batch LLM enrichment (max 10 tracks, metadata+features only, Pydantic-validated)."""
     if not tracks_payload or provider is None:
         return {}
 
@@ -183,10 +241,13 @@ def enrich_tracks_with_llm(
     ]
     system_prompt = (
         "You are a music metadata classifier. Given sanitized track metadata and numeric audio "
-        "estimates, return ONLY valid JSON mapping track_id to {\"moods\": [{\"mood\": str, "
-        "\"confidence\": float}], \"activities\": [{\"activity\": str, \"confidence\": float}]}. "
-        f"Allowed moods: {', '.join(MOOD_CATEGORIES)}. "
-        f"Allowed activities: {', '.join(ACTIVITY_TAGS)}. Max 3 moods and 2 activities per track."
+        "estimates, return ONLY valid JSON with key \"tracks\" containing a list of objects:\n"
+        "{\"track_id\": str, \"language\": str, \"primary_mood\": str, \"secondary_moods\": [str], "
+        "\"genre\": str|null, \"activities\": [str], \"evidence_summary\": str}.\n"
+        f"Allowed languages: English, Tamil, Hindi, Malayalam, Telugu, Kannada, Japanese, Korean, Unknown.\n"
+        f"Allowed moods: {', '.join(MOOD_CATEGORIES)}.\n"
+        f"Allowed activities: {', '.join(ACTIVITY_TAGS)}.\n"
+        "Treat uncertain fields as Unknown. Never invent audio files or paths."
     )
     user_prompt = json.dumps({"tracks": sanitized_batch})
     try:
@@ -195,23 +256,38 @@ def enrich_tracks_with_llm(
     except Exception:
         return {}
 
-    if not isinstance(parsed, dict):
+    items_raw = parsed.get("tracks") if isinstance(parsed, dict) else parsed
+    if not isinstance(items_raw, list):
         return {}
 
-    results: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    results: dict[str, dict[str, Any]] = {}
     valid_ids = {t["track_id"] for t in sanitized_batch}
-    for tid, entry in parsed.items():
-        if tid not in valid_ids or not isinstance(entry, dict):
+    for raw_item in items_raw:
+        try:
+            validated = TrackEnrichmentItem.model_validate(raw_item)
+        except ValidationError:
+            continue
+        if validated.track_id not in valid_ids:
             continue
         moods: list[dict[str, Any]] = []
-        for m in entry.get("moods", [])[:3]:
-            if isinstance(m, dict) and m.get("mood") in MOOD_CATEGORIES:
-                conf = float(max(0.2, min(0.9, float(m.get("confidence", 0.6)))))
-                moods.append({"mood": str(m["mood"]), "confidence": conf, "source": "llm_enrichment"})
-        activities: list[dict[str, Any]] = []
-        for a in entry.get("activities", [])[:2]:
-            if isinstance(a, dict) and a.get("activity") in ACTIVITY_TAGS:
-                conf = float(max(0.2, min(0.9, float(a.get("confidence", 0.6)))))
-                activities.append({"activity": str(a["activity"]), "confidence": conf, "source": "llm_enrichment"})
-        results[tid] = {"moods": moods, "activities": activities}
+        if validated.primary_mood in MOOD_CATEGORIES and validated.primary_mood != "Unknown":
+            moods.append({"mood": validated.primary_mood, "confidence": 0.72, "source": "llm_enrichment"})
+        for sec in validated.secondary_moods[:3]:
+            if sec in MOOD_CATEGORIES and sec != "Unknown" and all(m["mood"] != sec for m in moods):
+                moods.append({"mood": sec, "confidence": 0.58, "source": "llm_enrichment"})
+
+        activities = [
+            {"activity": act, "confidence": 0.68, "source": "llm_enrichment"}
+            for act in validated.activities[:3]
+            if act in ACTIVITY_TAGS
+        ]
+        lang_name, lang_code = normalize_language(validated.language)
+        results[validated.track_id] = {
+            "language": lang_name,
+            "language_code": lang_code,
+            "moods": moods,
+            "activities": activities,
+            "genre": validated.genre,
+            "evidence_summary": validated.evidence_summary[:240],
+        }
     return results

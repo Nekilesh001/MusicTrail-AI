@@ -10,15 +10,26 @@ from app.database import (
     get_connection,
     get_library_by_id,
     get_track_audio_features,
+    get_track_classifications,
     query_tracks,
     replace_auto_moods_and_activities,
     upsert_track_audio_features,
+    upsert_track_intelligence_meta,
+    upsert_track_language,
     utc_now_iso,
 )
 from app.music_intelligence.audio_features import extract_audio_features, features_to_db_dict
 from app.music_intelligence.metadata import extract_extended_metadata
-from app.music_intelligence.mood_classifier import classify_track_hybrid, enrich_tracks_with_llm
-from app.music_intelligence.schemas import ANALYSIS_VERSION, AnalysisProgress
+from app.music_intelligence.mood_classifier import (
+    classify_language_local,
+    classify_track_hybrid,
+    enrich_tracks_with_llm,
+)
+from app.music_intelligence.schemas import (
+    ANALYSIS_VERSION,
+    CLASSIFICATION_VERSION,
+    AnalysisProgress,
+)
 
 
 class MusicAnalysisService:
@@ -136,8 +147,15 @@ class MusicAnalysisService:
                     return
                 root_path = Path(lib["root_path"]).resolve()
                 tracks = query_tracks(conn, library_id=library_id)
+                cls_map = get_track_classifications(conn, library_id)
                 if mode == "track" and track_id:
                     tracks = [t for t in tracks if t["track_id"] == track_id]
+                elif mode == "retry_failed":
+                    tracks = [
+                        t
+                        for t in tracks
+                        if cls_map.get(str(t["track_id"]), {}).get("analysis_status") in {"failed", "pending", None}
+                    ]
 
             with self._lock:
                 self._progress.total_tracks = len(tracks)
@@ -193,8 +211,10 @@ class MusicAnalysisService:
                         self._progress.pending_count = max(0, self._progress.pending_count - 1)
                     continue
 
+                fingerprint = f"{file_size}:{mtime_ns}:{CLASSIFICATION_VERSION}"
                 with get_connection(self._db_path) as conn:
                     cached = get_track_audio_features(conn, tid)
+                    meta_cached = get_track_classifications(conn, library_id).get(tid, {})
                     is_cache_valid = (
                         mode != "track"
                         and cached is not None
@@ -202,6 +222,7 @@ class MusicAnalysisService:
                         and int(cached.get("analysis_version") or 0) == ANALYSIS_VERSION
                         and int(cached.get("file_size") or 0) == file_size
                         and int(cached.get("mtime_ns") or 0) == mtime_ns
+                        and meta_cached.get("fingerprint") == fingerprint
                     )
                 if is_cache_valid:
                     with self._lock:
@@ -223,6 +244,31 @@ class MusicAnalysisService:
                     if features.analysis_status == "completed":
                         moods, activities = classify_track_hybrid(tr, ext_meta, features)
                         replace_auto_moods_and_activities(conn, tid, moods, activities)
+                        lang_name, lang_code, lang_conf, lang_src = classify_language_local(tr, ext_meta)
+                        upsert_track_language(
+                            conn,
+                            track_id=tid,
+                            language=lang_name,
+                            language_code=lang_code,
+                            confidence=lang_conf,
+                            classification_source=lang_src,
+                            user_override=False,
+                        )
+                        primary_m = moods[0]["mood"] if moods else "Unknown"
+                        evidence = (
+                            f"Audio: BPM={features.bpm}, arousal={features.arousal_estimate}, "
+                            f"valence={features.valence_estimate}; Language={lang_name} ({lang_src})"
+                        )
+                        upsert_track_intelligence_meta(
+                            conn,
+                            track_id=tid,
+                            classification_version=CLASSIFICATION_VERSION,
+                            fingerprint=fingerprint,
+                            primary_mood=primary_m,
+                            genre=ext_meta.get("genre") or None,
+                            energy=features.rms_energy,
+                            evidence_summary=evidence,
+                        )
 
                 if features.analysis_status == "completed":
                     if cloud_enrichment and provider is not None:
@@ -261,6 +307,26 @@ class MusicAnalysisService:
                                         tid,
                                         data.get("moods", []),
                                         data.get("activities", []),
+                                    )
+                                if data.get("language") and data["language"] != "Unknown":
+                                    upsert_track_language(
+                                        conn,
+                                        track_id=tid,
+                                        language=str(data["language"]),
+                                        language_code=str(data.get("language_code") or "und"),
+                                        confidence=0.72,
+                                        classification_source="llm_enrichment",
+                                        user_override=False,
+                                    )
+                                if data.get("genre") or data.get("evidence_summary"):
+                                    upsert_track_intelligence_meta(
+                                        conn,
+                                        track_id=tid,
+                                        classification_version=CLASSIFICATION_VERSION,
+                                        fingerprint="",
+                                        primary_mood=data["moods"][0]["mood"] if data.get("moods") else None,
+                                        genre=data.get("genre"),
+                                        evidence_summary=data.get("evidence_summary"),
                                     )
 
             with self._lock:

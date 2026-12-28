@@ -301,11 +301,57 @@ def _apply_migration_v4(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_migration_v5(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS track_languages (
+            track_id TEXT PRIMARY KEY,
+            language TEXT NOT NULL,
+            language_code TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 0.0,
+            classification_source TEXT NOT NULL,
+            user_override INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_track_languages_lang
+            ON track_languages (language, language_code);
+
+        CREATE TABLE IF NOT EXISTS track_intelligence_meta (
+            track_id TEXT PRIMARY KEY,
+            classification_version INTEGER NOT NULL DEFAULT 1,
+            fingerprint TEXT NOT NULL,
+            primary_mood TEXT,
+            genre TEXT,
+            energy REAL,
+            evidence_summary TEXT,
+            human_confirmed INTEGER NOT NULL DEFAULT 0,
+            previous_human_snapshot_json TEXT,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_search_contexts (
+            run_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            context_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_search_ctx_thread
+            ON agent_search_contexts (thread_id, updated_at DESC);
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Any]] = [
     (1, "Baseline libraries, tracks, playlists, proposals, preferences, threads", _apply_migration_v1),
     (2, "Music intelligence audio features, mood classifications, and activity tags", _apply_migration_v2),
     (3, "Personalization feedback, preferences, conversations, agent runs, and receipts", _apply_migration_v3),
     (4, "Bulk song batches, Music Inbox, organization history, and metadata cache", _apply_migration_v4),
+    (5, "Track languages, intelligence meta/undo snapshots, and agent search contexts", _apply_migration_v5),
 ]
 
 
@@ -828,6 +874,21 @@ def replace_auto_moods_and_activities(
     conn.commit()
 
 
+def _snapshot_human_state(conn: sqlite3.Connection, track_id: str) -> str:
+    moods = [
+        {"mood": r["mood"], "is_excluded": int(r["is_excluded"])}
+        for r in conn.execute(
+            "SELECT mood, is_excluded FROM track_moods WHERE track_id = ? AND source = 'human'",
+            (track_id,),
+        ).fetchall()
+    ]
+    lang = conn.execute(
+        "SELECT language, language_code, confidence, classification_source, user_override FROM track_languages WHERE track_id = ?",
+        (track_id,),
+    ).fetchone()
+    return json.dumps({"moods": moods, "language": dict(lang) if lang else None})
+
+
 def set_human_track_moods(
     conn: sqlite3.Connection,
     track_id: str,
@@ -836,6 +897,17 @@ def set_human_track_moods(
 ) -> None:
     """Apply explicit human mood assignments and exclusions (highest precedence)."""
     now = utc_now_iso()
+    snapshot = _snapshot_human_state(conn, track_id)
+    conn.execute(
+        """
+        INSERT INTO track_intelligence_meta (track_id, classification_version, fingerprint, previous_human_snapshot_json, updated_at)
+        VALUES (?, 1, '', ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+            previous_human_snapshot_json = excluded.previous_human_snapshot_json,
+            updated_at = excluded.updated_at
+        """,
+        (track_id, snapshot, now),
+    )
     conn.execute("DELETE FROM track_moods WHERE track_id = ? AND source = 'human'", (track_id,))
     for m in moods:
         cleaned = m.strip()
@@ -870,12 +942,18 @@ def get_track_classifications(
     conn: sqlite3.Connection,
     library_id: int,
 ) -> dict[str, dict[str, Any]]:
-    """Return moods, activities, and analysis status keyed by track_id for a library."""
+    """Return moods, activities, language, and analysis status keyed by track_id for a library."""
     rows = conn.execute(
         """
-        SELECT t.track_id, f.analysis_status, f.bpm, f.valence_estimate, f.arousal_estimate
+        SELECT t.track_id, f.analysis_status, f.bpm, f.rms_energy, f.valence_estimate, f.arousal_estimate,
+               l.language, l.language_code, l.confidence AS language_confidence,
+               l.classification_source AS language_source, l.user_override AS language_user_override,
+               m.primary_mood, m.genre, m.energy, m.evidence_summary, m.human_confirmed,
+               m.classification_version, m.fingerprint
         FROM tracks t
         LEFT JOIN track_audio_features f ON f.track_id = t.track_id
+        LEFT JOIN track_languages l ON l.track_id = t.track_id
+        LEFT JOIN track_intelligence_meta m ON m.track_id = t.track_id
         WHERE t.library_id = ?
         """,
         (library_id,),
@@ -884,8 +962,21 @@ def get_track_classifications(
         str(r["track_id"]): {
             "analysis_status": r["analysis_status"] or "pending",
             "bpm": r["bpm"],
+            "rms_energy": r["rms_energy"],
             "valence_estimate": r["valence_estimate"],
             "arousal_estimate": r["arousal_estimate"],
+            "language": r["language"] or "Unknown",
+            "language_code": r["language_code"] or "und",
+            "language_confidence": float(r["language_confidence"]) if r["language_confidence"] is not None else 0.0,
+            "language_source": r["language_source"] or "unknown",
+            "language_user_override": bool(r["language_user_override"]),
+            "primary_mood": r["primary_mood"],
+            "genre": r["genre"],
+            "energy": r["energy"],
+            "evidence_summary": r["evidence_summary"],
+            "human_confirmed": bool(r["human_confirmed"]),
+            "classification_version": r["classification_version"],
+            "fingerprint": r["fingerprint"],
             "moods": [],
             "excluded_moods": [],
             "activities": [],
@@ -1366,3 +1457,252 @@ def get_receipt_by_proposal(conn: sqlite3.Connection, proposal_id: str) -> dict[
         (proposal_id,),
     ).fetchone()
     return dict(row) if row else None
+
+
+# --- Milestone B.1: Language, Intelligence Meta & Search Context Helpers ---
+
+
+def upsert_track_language(
+    conn: sqlite3.Connection,
+    *,
+    track_id: str,
+    language: str,
+    language_code: str,
+    confidence: float,
+    classification_source: str,
+    user_override: bool = False,
+) -> None:
+    """Persist track language; human overrides are never overwritten by automatic runs."""
+    now = utc_now_iso()
+    if user_override:
+        snapshot = _snapshot_human_state(conn, track_id)
+        conn.execute(
+            """
+            INSERT INTO track_intelligence_meta (track_id, classification_version, fingerprint, previous_human_snapshot_json, updated_at)
+            VALUES (?, 1, '', ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+                previous_human_snapshot_json = excluded.previous_human_snapshot_json,
+                updated_at = excluded.updated_at
+            """,
+            (track_id, snapshot, now),
+        )
+    conn.execute(
+        """
+        INSERT INTO track_languages (
+            track_id, language, language_code, confidence, classification_source, user_override, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+            language = CASE WHEN track_languages.user_override = 1 AND excluded.user_override = 0
+                            THEN track_languages.language ELSE excluded.language END,
+            language_code = CASE WHEN track_languages.user_override = 1 AND excluded.user_override = 0
+                                 THEN track_languages.language_code ELSE excluded.language_code END,
+            confidence = CASE WHEN track_languages.user_override = 1 AND excluded.user_override = 0
+                              THEN track_languages.confidence ELSE excluded.confidence END,
+            classification_source = CASE WHEN track_languages.user_override = 1 AND excluded.user_override = 0
+                                         THEN track_languages.classification_source ELSE excluded.classification_source END,
+            user_override = CASE WHEN track_languages.user_override = 1 OR excluded.user_override = 1 THEN 1 ELSE 0 END,
+            updated_at = excluded.updated_at
+        """,
+        (track_id, language, language_code, float(confidence), classification_source, 1 if user_override else 0, now),
+    )
+    conn.commit()
+
+
+def upsert_track_intelligence_meta(
+    conn: sqlite3.Connection,
+    *,
+    track_id: str,
+    classification_version: int,
+    fingerprint: str,
+    primary_mood: str | None = None,
+    genre: str | None = None,
+    energy: float | None = None,
+    evidence_summary: str | None = None,
+) -> None:
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO track_intelligence_meta (
+            track_id, classification_version, fingerprint, primary_mood, genre, energy, evidence_summary, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+            classification_version = excluded.classification_version,
+            fingerprint = excluded.fingerprint,
+            primary_mood = excluded.primary_mood,
+            genre = excluded.genre,
+            energy = excluded.energy,
+            evidence_summary = excluded.evidence_summary,
+            updated_at = excluded.updated_at
+        """,
+        (track_id, classification_version, fingerprint, primary_mood, genre, energy, evidence_summary, now),
+    )
+    conn.commit()
+
+
+def get_track_intelligence_detail(conn: sqlite3.Connection, track_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT t.track_id, t.title, t.artist, t.album, t.duration_sec, t.fmt,
+               f.analysis_status, f.bpm, f.rms_energy, f.valence_estimate, f.arousal_estimate,
+               l.language, l.language_code, l.confidence AS language_confidence,
+               l.classification_source AS language_source, l.user_override AS language_user_override,
+               m.primary_mood, m.genre, m.energy, m.evidence_summary, m.human_confirmed,
+               m.classification_version, m.fingerprint, m.updated_at AS intelligence_updated_at
+        FROM tracks t
+        LEFT JOIN track_audio_features f ON f.track_id = t.track_id
+        LEFT JOIN track_languages l ON l.track_id = t.track_id
+        LEFT JOIN track_intelligence_meta m ON m.track_id = t.track_id
+        WHERE t.track_id = ?
+        """,
+        (track_id,),
+    ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["moods"] = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT mood, confidence, source, is_excluded FROM track_moods WHERE track_id = ? ORDER BY confidence DESC",
+            (track_id,),
+        ).fetchall()
+    ]
+    d["activities"] = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT activity, confidence, source FROM track_activities WHERE track_id = ? ORDER BY confidence DESC",
+            (track_id,),
+        ).fetchall()
+    ]
+    d["language"] = d.get("language") or "Unknown"
+    d["language_code"] = d.get("language_code") or "und"
+    d["language_source"] = d.get("language_source") or "unknown"
+    d["language_user_override"] = bool(d.get("language_user_override"))
+    d["human_confirmed"] = bool(d.get("human_confirmed"))
+    return d
+
+
+def confirm_track_classification(conn: sqlite3.Connection, track_id: str) -> None:
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO track_intelligence_meta (track_id, classification_version, fingerprint, human_confirmed, updated_at)
+        VALUES (?, 1, '', 1, ?)
+        ON CONFLICT(track_id) DO UPDATE SET human_confirmed = 1, updated_at = excluded.updated_at
+        """,
+        (track_id, now),
+    )
+    conn.commit()
+
+
+def reset_auto_classifications(conn: sqlite3.Connection, track_id: str | None = None) -> None:
+    """Reset automatic classifications while preserving all human overrides."""
+    if track_id:
+        conn.execute("DELETE FROM track_moods WHERE track_id = ? AND source != 'human' AND is_excluded = 0", (track_id,))
+        conn.execute("DELETE FROM track_activities WHERE track_id = ? AND source != 'human'", (track_id,))
+        conn.execute("DELETE FROM track_languages WHERE track_id = ? AND user_override = 0", (track_id,))
+        conn.execute("UPDATE track_intelligence_meta SET fingerprint = '' WHERE track_id = ?", (track_id,))
+    else:
+        conn.execute("DELETE FROM track_moods WHERE source != 'human' AND is_excluded = 0")
+        conn.execute("DELETE FROM track_activities WHERE source != 'human'")
+        conn.execute("DELETE FROM track_languages WHERE user_override = 0")
+        conn.execute("UPDATE track_intelligence_meta SET fingerprint = ''")
+    conn.commit()
+
+
+def undo_human_correction(conn: sqlite3.Connection, track_id: str) -> bool:
+    """Restore previous human mood/language snapshot if available."""
+    row = conn.execute(
+        "SELECT previous_human_snapshot_json FROM track_intelligence_meta WHERE track_id = ?",
+        (track_id,),
+    ).fetchone()
+    if not row or not row["previous_human_snapshot_json"]:
+        return False
+    snap = json.loads(str(row["previous_human_snapshot_json"]))
+    now = utc_now_iso()
+    conn.execute("DELETE FROM track_moods WHERE track_id = ? AND source = 'human'", (track_id,))
+    for m in snap.get("moods", []):
+        conn.execute(
+            """
+            INSERT INTO track_moods (track_id, mood, confidence, source, is_excluded, updated_at)
+            VALUES (?, ?, 1.0, 'human', ?, ?)
+            ON CONFLICT(track_id, mood) DO UPDATE SET
+                confidence = 1.0, source = 'human', is_excluded = excluded.is_excluded, updated_at = excluded.updated_at
+            """,
+            (track_id, m["mood"], int(m.get("is_excluded", 0)), now),
+        )
+    lang = snap.get("language")
+    if lang:
+        conn.execute(
+            """
+            INSERT INTO track_languages (
+                track_id, language, language_code, confidence, classification_source, user_override, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+                language = excluded.language,
+                language_code = excluded.language_code,
+                confidence = excluded.confidence,
+                classification_source = excluded.classification_source,
+                user_override = excluded.user_override,
+                updated_at = excluded.updated_at
+            """,
+            (
+                track_id,
+                lang["language"],
+                lang["language_code"],
+                float(lang["confidence"]),
+                lang["classification_source"],
+                int(lang["user_override"]),
+                now,
+            ),
+        )
+    else:
+        conn.execute("DELETE FROM track_languages WHERE track_id = ? AND user_override = 1", (track_id,))
+    conn.execute(
+        "UPDATE track_intelligence_meta SET previous_human_snapshot_json = NULL, updated_at = ? WHERE track_id = ?",
+        (now, track_id),
+    )
+    conn.commit()
+    return True
+
+
+def save_agent_search_context(
+    conn: sqlite3.Connection,
+    *,
+    run_id: str,
+    thread_id: str,
+    context: dict[str, Any],
+    status: str = "active",
+) -> None:
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO agent_search_contexts (run_id, thread_id, context_json, status, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(run_id) DO UPDATE SET
+            context_json = excluded.context_json,
+            status = excluded.status,
+            updated_at = excluded.updated_at
+        """,
+        (run_id, thread_id, json.dumps(context), status, now),
+    )
+    conn.commit()
+
+
+def get_agent_search_context(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT run_id, thread_id, context_json, status, updated_at FROM agent_search_contexts WHERE run_id = ?",
+        (run_id,),
+    ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["context"] = json.loads(str(d.pop("context_json")))
+    return d
+
+
+def update_agent_search_context_status(conn: sqlite3.Connection, run_id: str, status: str) -> None:
+    conn.execute(
+        "UPDATE agent_search_contexts SET status = ?, updated_at = ? WHERE run_id = ?",
+        (status, utc_now_iso(), run_id),
+    )
+    conn.commit()
