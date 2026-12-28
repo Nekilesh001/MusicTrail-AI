@@ -216,15 +216,17 @@ class MusicAnalysisService:
                 with get_connection(self._db_path) as conn:
                     cached = get_track_audio_features(conn, tid)
                     meta_cached = get_track_classifications(conn, library_id).get(tid, {})
-                    is_cache_valid = (
-                        mode != "track"
-                        and cached is not None
-                        and cached.get("analysis_status") == "completed"
-                        and int(cached.get("analysis_version") or 0) == ANALYSIS_VERSION
-                        and int(cached.get("file_size") or 0) == file_size
-                        and int(cached.get("mtime_ns") or 0) == mtime_ns
-                        and meta_cached.get("fingerprint") == fingerprint
-                    )
+                is_cache_valid = (
+                    mode not in {"track", "force_all"}
+                    and cached is not None
+                    and cached.get("analysis_status") == "completed"
+                    and int(cached.get("analysis_version") or 0) == ANALYSIS_VERSION
+                    and int(cached.get("file_size") or 0) == file_size
+                    and int(cached.get("mtime_ns") or 0) == mtime_ns
+                    and meta_cached.get("fingerprint") == fingerprint
+                )
+                if mode == "enrich_missing" and cached is not None and cached.get("analysis_status") == "completed":
+                    is_cache_valid = True
                 if is_cache_valid:
                     if cloud_enrichment and provider is not None:
                         if meta_cached.get("cloud_enriched"):
@@ -316,7 +318,12 @@ class MusicAnalysisService:
             if cloud_enrichment and provider is not None and llm_batch and not self._cancel_event.is_set():
                 for i in range(0, len(llm_batch), 10):
                     chunk = llm_batch[i : i + 10]
-                    enriched = enrich_tracks_with_llm(chunk, provider)
+                    try:
+                        enriched = enrich_tracks_with_llm(chunk, provider)
+                    except Exception as exc:
+                        with self._lock:
+                            self._progress.last_error = f"Cloud enrichment error: {str(exc)[:180]}"
+                        continue
                     if enriched:
                         with get_connection(self._db_path) as conn:
                             for tid, data in enriched.items():

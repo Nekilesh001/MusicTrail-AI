@@ -1575,6 +1575,61 @@ def mark_track_cloud_enriched(
     conn.commit()
 
 
+def get_library_intelligence_stats(conn: sqlite3.Connection, library_id: int) -> dict[str, int]:
+    """Return independent counts for local analysis, cloud enrichment, unknown language, and failures."""
+    total = int(
+        conn.execute("SELECT COUNT(*) FROM tracks WHERE library_id = ?", (library_id,)).fetchone()[0]
+    )
+    locally_analyzed = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM tracks t
+            JOIN track_audio_features f ON f.track_id = t.track_id
+            WHERE t.library_id = ? AND f.analysis_status = 'completed'
+            """,
+            (library_id,),
+        ).fetchone()[0]
+    )
+    failed_tracks = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM tracks t
+            JOIN track_audio_features f ON f.track_id = t.track_id
+            WHERE t.library_id = ? AND f.analysis_status = 'failed'
+            """,
+            (library_id,),
+        ).fetchone()[0]
+    )
+    cloud_enriched = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM tracks t
+            JOIN track_intelligence_meta m ON m.track_id = t.track_id
+            WHERE t.library_id = ? AND m.cloud_enriched = 1
+            """,
+            (library_id,),
+        ).fetchone()[0]
+    )
+    unknown_language = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM tracks t
+            LEFT JOIN track_languages l ON l.track_id = t.track_id
+            WHERE t.library_id = ? AND (l.language IS NULL OR l.language = 'Unknown')
+            """,
+            (library_id,),
+        ).fetchone()[0]
+    )
+    return {
+        "total_tracks": total,
+        "locally_analyzed": locally_analyzed,
+        "cloud_enriched": cloud_enriched,
+        "unknown_language": unknown_language,
+        "failed_tracks": failed_tracks,
+        "remaining_tracks": max(0, total - locally_analyzed - failed_tracks),
+    }
+
+
 def get_track_intelligence_detail(conn: sqlite3.Connection, track_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         """

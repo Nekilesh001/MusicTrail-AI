@@ -25,9 +25,17 @@ interface AISettingsProps {
   onTestConnection: () => void;
   rootPath?: string;
   analysisProgress?: AnalysisProgress | null;
+  analysisStats?: {
+    total_tracks: number;
+    locally_analyzed: number;
+    cloud_enriched: number;
+    unknown_language: number;
+    failed_tracks: number;
+    remaining_tracks: number;
+  } | null;
   cloudEnrichment?: boolean;
   learnedPrefs?: LearnedPreference[];
-  onStartAnalysis?: (mode: "all" | "new" | "retry_failed") => void;
+  onStartAnalysis?: (mode: "all" | "new" | "retry_failed" | "enrich_missing" | "force_all") => void;
   onPauseAnalysis?: () => void;
   onResumeAnalysis?: () => void;
   onCancelAnalysis?: () => void;
@@ -53,6 +61,7 @@ export function AISettings({
   onTestConnection,
   rootPath = "",
   analysisProgress = null,
+  analysisStats = null,
   cloudEnrichment = false,
   learnedPrefs = [],
   onStartAnalysis,
@@ -260,9 +269,23 @@ export function AISettings({
             <button
               type="button"
               disabled={!rootPath || analysisProgress?.status === "running"}
+              onClick={() => onStartAnalysis("enrich_missing")}
+            >
+              <span>Enrich Missing Info</span>
+            </button>
+            <button
+              type="button"
+              disabled={!rootPath || analysisProgress?.status === "running"}
               onClick={() => onStartAnalysis("retry_failed")}
             >
               <span>Retry Failed</span>
+            </button>
+            <button
+              type="button"
+              disabled={!rootPath || analysisProgress?.status === "running"}
+              onClick={() => onStartAnalysis("force_all")}
+            >
+              <span>Force Full Reanalysis</span>
             </button>
             {analysisProgress?.status === "running" && onPauseAnalysis && (
               <button type="button" onClick={onPauseAnalysis}>
@@ -284,6 +307,12 @@ export function AISettings({
                 </button>
               )}
           </div>
+
+          {analysisStats && (
+            <div className="muted" data-testid="analysis-stats">
+              Total: {analysisStats.total_tracks} · Local: {analysisStats.locally_analyzed} · Cloud: {analysisStats.cloud_enriched} · Unknown lang: {analysisStats.unknown_language} · Failed: {analysisStats.failed_tracks} · Remaining: {analysisStats.remaining_tracks}
+            </div>
+          )}
 
           {analysisProgress && analysisProgress.total_tracks > 0 && (
             <div className="muted" role="status">
@@ -310,18 +339,29 @@ export function AISettings({
           )}
 
           {onResetPreferences && (
-            <div className="button-row" style={{ marginTop: 6 }}>
-              <span className="muted">
-                Learned preferences: {learnedPrefs.length} saved
-              </span>
-              <button type="button" onClick={onResetPreferences}>
-                <RotateCcw size={14} />
-                <span>Reset Learned Preferences</span>
-              </button>
-              {onResetAutoClassifications && (
-                <button type="button" onClick={onResetAutoClassifications}>
-                  <span>Reset Auto Classifications</span>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+              <div className="button-row">
+                <span className="muted">
+                  Long-term preferences ({learnedPrefs.length} saved)
+                </span>
+                <button type="button" onClick={onResetPreferences}>
+                  <RotateCcw size={14} />
+                  <span>Reset Learned Preferences</span>
                 </button>
+                {onResetAutoClassifications && (
+                  <button type="button" onClick={onResetAutoClassifications}>
+                    <span>Reset Auto Classifications</span>
+                  </button>
+                )}
+              </div>
+              {learnedPrefs.length > 0 && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {learnedPrefs.map((p) => (
+                    <span key={`${p.pref_type}-${p.value}`} className="status-pill">
+                      {p.pref_type.replace(/_/g, " ")}: {p.value}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           )}

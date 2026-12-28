@@ -283,7 +283,7 @@ def recommend_tracks(
         "strong_matches": selected_strong,
         "related_suggestions": related_suggestions[:limit],
         "insufficient_evidence": insufficient_evidence[:limit],
-        "low_confidence_suggestions": (related_suggestions + insufficient_evidence)[: max(0, limit - len(combined_matches))],
+        "low_confidence_suggestions": related_suggestions[: max(0, limit - len(combined_matches))],
         "unknown_language_count": unknown_language_count,
         "normalized_mood": mood_canon,
         "normalized_activity": activity_canon,

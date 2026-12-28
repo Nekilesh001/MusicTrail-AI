@@ -674,8 +674,11 @@ export function CommandCenter({
                               <div className="muted">
                                 {track.artist} • {track.album} •{" "}
                                 {formatDuration(track.duration_sec)}
-                                {typeof track.confidence === "number"
-                                  ? ` • ${Math.round(track.confidence * 100)}% match`
+                                {typeof track.score === "number" && track.score > 0
+                                  ? ` • Relevance ${track.score.toFixed(2)}`
+                                  : ""}
+                                {typeof track.confidence === "number" && track.confidence > 0
+                                  ? ` • Class. conf. ${Math.round(track.confidence * 100)}%`
                                   : ""}
                               </div>
                               {track.reason && (
