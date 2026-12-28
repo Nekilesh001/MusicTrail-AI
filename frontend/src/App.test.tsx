@@ -673,6 +673,10 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
       selected_track_ids: [],
       playlist_proposal_request: null,
       clarification_options: ["Relax constraints", "Cancel the request"],
+      clarification_actions: [
+        { action: "relax_constraints", label: "Relax constraints" },
+        { action: "cancel_request", label: "Cancel the request" },
+      ],
       activity: {
         user_intent: "Find relaxing songs",
         selected_action: "search_by_mood",
@@ -695,13 +699,36 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     });
     api.continueAgentRun = vi.fn().mockResolvedValue({
       thread_id: "t-struct",
-      run_id: "run-struct-1",
-      action: "relax_constraints",
-      execution_status: "completed",
-      goal_satisfied: true,
-      tracks: [],
-      assistant_message: "Found 1 track(s) using relax constraints.",
-      clarification_options: [],
+      run_id: "run-struct-2",
+      provider: "groq",
+      model: "continuation",
+      assistant_message: "Found 1 of 5 requested track(s) (4 short).",
+      tracks: [sampleTracks[0]],
+      playlists: [],
+      playback_command: null,
+      selected_track_ids: ["t1"],
+      playlist_proposal_request: null,
+      clarification_options: ["Accept available results"],
+      clarification_actions: [{ action: "accept_available_results", label: "Accept available results" }],
+      activity: {
+        user_intent: "Find relaxing songs",
+        selected_action: "include_related_moods",
+        parameters: { mood: "Relaxing", language: "English" },
+        goal_description: "Find relaxing songs",
+        target_count: 5,
+        explanation: "Found 1 of 5 requested track(s).",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "insufficient_results",
+        iterations: 2,
+        steps: [],
+        observations: [],
+        requested_count: 5,
+        matched_count: 1,
+        remaining_count: 4,
+        goal_satisfied: false,
+      },
     });
     window.musictrail = api;
 
@@ -724,6 +751,9 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
         action: "relax_constraints",
       })
     );
+    // Continuation renders full track card and follow-up action
+    await waitFor(() => expect(screen.getByText("Accept available results")).toBeInTheDocument());
+    expect(screen.getByTestId("assistant-track-results")).toBeInTheDocument();
     expect(api.runAgentCommand).toHaveBeenCalledTimes(1);
   });
 });

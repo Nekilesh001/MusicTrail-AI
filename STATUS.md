@@ -1,6 +1,6 @@
 # MusicTrail AI — Development Status
 
-**Current Stage:** Milestone B.1 — Music Intelligence & Contextual Agent Corrections (Complete — Awaiting Review)
+**Current Stage:** Milestone B.1.1 — Independent Code Review Corrections (Complete — Awaiting Review)
 **Active Branch:** `dev`
 **Last Updated:** 2026-12-28
 
@@ -19,7 +19,8 @@
 | Stage 3A.2 | LangGraph `StateGraph` loop, verified playback ack, memory retrieval, JSON recovery & mood ranking | Done |
 | Milestone A | Music Intelligence Engine, Hybrid Mood/Activity Classification, Personalization, Persistent LangGraph HITL & Playback Deduplication | Done |
 | Milestone B | Multi-step Agent & Storage Mode, Unified/Bulk Input, Faster-Whisper Voice, MusicBrainz/ListenBrainz Discovery, Music Inbox/Watchdog, Organization & Optional Telegram Bot | Done |
-| Milestone B.1 | Real Language Classification, Hybrid Music Intelligence, Synonym/Zero-Evidence Recommendation Fixes, Contextual Continuation, 7 New Agent Tools & Telegram Polling | Done (Awaiting Review) |
+| Milestone B.1 | Real Language Classification, Hybrid Music Intelligence, Synonym/Zero-Evidence Recommendation Fixes, Contextual Continuation, 7 New Agent Tools & Telegram Polling | Done |
+| Milestone B.1.1 | Goal Completion Count Preservation, Multi-step Continuation Contexts, Human-Controlled Relaxation, Separate Local/Cloud Cache & E2E Coverage | Done (Awaiting Review) |
 | Stage 4 | Online discovery (MusicBrainz & ListenBrainz) | Done (Milestone B) |
 | Stage 5 | Licensed downloads (Jamendo) | Pending |
 | Stage 6 | Physical organization and library management | Pending |
@@ -36,10 +37,10 @@
 ## Test Commands & Results
 
 1. **Backend pytest suite** (`$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m pytest backend\tests -v`):
-   - **Result:** `99 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
+   - **Result:** `100 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
 2. **Frontend Vitest suite** (`Set-Location frontend; npm test`):
    - **Result:** `10 passed` (`src/App.test.tsx`).
 3. **Frontend TypeScript & production build** (`Set-Location frontend; npm run typecheck; npm run build`):
    - **Result:** Passed with 0 TypeScript errors and clean Vite + Electron CommonJS build.
 4. **Playwright Electron E2E** (`Set-Location frontend; npm run test:e2e`):
-   - **Result:** `3 passed` (`e2e/desktop.spec.ts`: full playback/seeking/playlist/restart + 100-track modal dimensions + AI-command real `audio.currentTime` advancement & repeat play).
+   - **Result:** `4 passed` (`e2e/desktop.spec.ts`).

@@ -287,13 +287,22 @@ export function AISettings({
 
           {analysisProgress && analysisProgress.total_tracks > 0 && (
             <div className="muted" role="status">
-              Progress: {analysisProgress.completed_count} / {analysisProgress.total_tracks} completed
+              Local analysis: {analysisProgress.completed_count} / {analysisProgress.total_tracks} completed
               {" · "}
-              {analysisProgress.cached_count} cached
+              {analysisProgress.cached_count} local cached
               {" · "}
               {analysisProgress.pending_count} pending
               {" · "}
               {analysisProgress.failed_count} failed
+              {(typeof analysisProgress.cloud_enriched_count === "number" ||
+                typeof analysisProgress.cloud_cached_count === "number") && (
+                <>
+                  {" | "}
+                  Cloud enrichment: {analysisProgress.cloud_enriched_count ?? 0} enriched
+                  {" · "}
+                  {analysisProgress.cloud_cached_count ?? 0} cloud cached
+                </>
+              )}
               {analysisProgress.current_track_title
                 ? ` — Analyzing: ${analysisProgress.current_track_title}`
                 : ""}

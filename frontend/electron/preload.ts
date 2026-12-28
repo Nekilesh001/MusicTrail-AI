@@ -264,6 +264,8 @@ contextBridge.exposeInMainWorld("musictrail", {
       | "accept_available_results"
       | "include_related_moods"
       | "include_unknown_language"
+      | "drop_language"
+      | "reduce_count"
       | "cancel_request";
     updatedCriteria?: Record<string, unknown>;
   }) => ipcRenderer.invoke("musictrail:continueAgentRun", args),

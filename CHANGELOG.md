@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed & Added
+- **Milestone B.1.1 (Independent Code Review Corrections):**
+  - **Goal Completion & Multi-step Continuation (`agent_runner.py`):** Preserved `requested_count`, `matched_count`, and `remaining_count` in `continue_agent_search()` so partial matches stay `insufficient_results` unless explicitly accepted via `accept_available_results`. Persisted search contexts for `search_local_tracks`, `search_by_mood`, and `find_similar_local_tracks`, issuing chained `next_run_id` contexts while rejecting stale/replayed runs.
+  - **Human-Controlled Relaxation & Independent Unknown-Language (`agent_runner.py`, `recommendation.py`):** `relax_constraints` now presents explicit choices (`include_related_moods`, `include_unknown_language`, `drop_language`, `reduce_count`, `cancel_request`) instead of silently relaxing multiple constraints. Fixed `recommendation.py` so `include_unknown_language=True` returns unknown-language matches independently of `include_related_moods`.
+  - **Explicit Frontend Continuation Rendering (`CommandCenter.tsx`, `App.tsx`, `types.ts`):** Added explicit `clarification_actions` (removing button-text inference) and rendered full `AgentRunResult` cards in `onContinueAction` without overwriting the main library.
+  - **Separate Local & Cloud Enrichment Caching (`database.py` Migration v6, `analysis_service.py`, `AISettings.tsx`):** Added `cloud_enriched` / `cloud_enriched_at` on `track_intelligence_meta` so enabling cloud enrichment enriches locally cached tracks without re-extracting audio, and displayed local vs cloud counts separately.
+  - **Tests:** Updated `test_milestone_b1.py`, `frontend/src/App.test.tsx`, and added a 4th Playwright Electron E2E test in `frontend/e2e/desktop.spec.ts`.
+
 ### Added & Fixed
 - **Milestone B.1 (Music Intelligence & Contextual Agent Corrections):**
   - **Real Language Classification (`database.py` Migration v5, `mood_classifier.py`, `recommendation.py`):** Added persistent `track_languages` and `track_intelligence_meta` tables. Replaced literal filename/path substring matching with priority-ordered classification (`human` > `metadata` / Unicode script > `llm_enrichment` > `folder_hint` > `Unknown`). Never assumes ASCII means English; reports `unknown_language_count` separately.

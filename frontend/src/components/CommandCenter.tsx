@@ -83,6 +83,8 @@ interface CommandCenterProps {
       | "accept_available_results"
       | "include_related_moods"
       | "include_unknown_language"
+      | "drop_language"
+      | "reduce_count"
       | "cancel_request";
     updatedCriteria?: Record<string, unknown>;
   }) => void;
@@ -390,52 +392,66 @@ export function CommandCenter({
                       </div>
                     )}
 
-                  {res && res.clarification_options.length > 0 && (
+                  {res && ((res.clarification_actions && res.clarification_actions.length > 0) || res.clarification_options.length > 0) && (
                     <div style={{ marginTop: 8 }}>
                       <div className="button-row" style={{ flexWrap: "wrap" }}>
-                        {res.clarification_options.map((opt) => {
-                          const low = opt.toLowerCase();
-                          return (
-                            <button
-                              key={opt}
-                              type="button"
-                              disabled={submitting}
-                              onClick={() => {
-                                if (low.includes("settings") || low.includes("analyze")) {
-                                  onOpenSettings?.();
-                                  return;
-                                }
-                                if (low.includes("change") && low.includes("criteria")) {
-                                  setEditingCriteriaRunId(res.run_id);
-                                  setCriteriaMood(String(res.activity.parameters.mood || ""));
-                                  setCriteriaLang(String(res.activity.parameters.language || ""));
-                                  setCriteriaArtist(String(res.activity.parameters.artist || ""));
-                                  return;
-                                }
-                                if (onContinueAction) {
-                                  const act = low.includes("relax")
-                                    ? "relax_constraints"
-                                    : low.includes("unknown")
-                                    ? "include_unknown_language"
-                                    : low.includes("accept")
-                                    ? "accept_available_results"
-                                    : low.includes("cancel")
-                                    ? "cancel_request"
-                                    : "include_related_moods";
-                                  onContinueAction({
-                                    threadId: res.thread_id,
-                                    runId: res.run_id,
-                                    action: act,
-                                  });
-                                } else {
-                                  onSubmit(opt);
-                                }
-                              }}
-                            >
-                              {opt}
-                            </button>
-                          );
-                        })}
+                        {(res.clarification_actions && res.clarification_actions.length > 0
+                          ? res.clarification_actions
+                          : res.clarification_options.map((opt) => ({
+                              action: opt.toLowerCase().includes("settings") || opt.toLowerCase().includes("analyze")
+                                ? "analyze_library"
+                                : opt.toLowerCase().includes("change")
+                                ? "change_search_criteria"
+                                : opt.toLowerCase().includes("relax")
+                                ? "relax_constraints"
+                                : opt.toLowerCase().includes("unknown")
+                                ? "include_unknown_language"
+                                : opt.toLowerCase().includes("accept")
+                                ? "accept_available_results"
+                                : opt.toLowerCase().includes("cancel")
+                                ? "cancel_request"
+                                : "include_related_moods",
+                              label: opt,
+                            }))
+                        ).map((ca) => (
+                          <button
+                            key={`${ca.action}-${ca.label}`}
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              if (ca.action === "analyze_library") {
+                                onOpenSettings?.();
+                                return;
+                              }
+                              if (ca.action === "change_search_criteria") {
+                                setEditingCriteriaRunId(res.run_id);
+                                setCriteriaMood(String(res.activity.parameters.mood || ""));
+                                setCriteriaLang(String(res.activity.parameters.language || ""));
+                                setCriteriaArtist(String(res.activity.parameters.artist || ""));
+                                return;
+                              }
+                              if (onContinueAction) {
+                                onContinueAction({
+                                  threadId: res.thread_id,
+                                  runId: res.run_id,
+                                  action: ca.action as
+                                    | "relax_constraints"
+                                    | "change_search_criteria"
+                                    | "accept_available_results"
+                                    | "include_related_moods"
+                                    | "include_unknown_language"
+                                    | "drop_language"
+                                    | "reduce_count"
+                                    | "cancel_request",
+                                });
+                              } else {
+                                onSubmit(ca.label);
+                              }
+                            }}
+                          >
+                            {ca.label}
+                          </button>
+                        ))}
                       </div>
                       {editingCriteriaRunId === res.run_id && onContinueAction && (
                         <div className="filters-row" style={{ marginTop: 8, padding: 0, borderBottom: "none" }}>

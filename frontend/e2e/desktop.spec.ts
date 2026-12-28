@@ -488,3 +488,192 @@ test("Electron desktop E2E: modal footer visible & scrollable for 1, 5, 10, 50, 
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+
+test("Electron desktop E2E: insufficient artist search, continuation cards, partial accept, stale rejection & mood persistence", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "musictrail-b11-e2e-"));
+  const libRoot = path.join(tmpBase, "music");
+  const userDataDir = path.join(tmpBase, "userdata");
+  fs.mkdirSync(libRoot, { recursive: true });
+  writePlayableWav(path.join(libRoot, "Track_One.wav"), 320, 1.5);
+  writePlayableWav(path.join(libRoot, "Track_Two.wav"), 440, 1.5);
+
+  const frontendDir = path.resolve(__dirname, "..");
+  const launchEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k !== "ELECTRON_RUN_AS_NODE" && typeof v === "string") launchEnv[k] = v;
+  }
+  launchEnv.MUSICTRAIL_USER_DATA_DIR = userDataDir;
+  launchEnv.MUSICTRAIL_USE_DIST = "1";
+
+  const electronApp = await electron.launch({
+    args: ["."],
+    cwd: frontendDir,
+    env: launchEnv,
+  });
+
+  try {
+    const page = await electronApp.firstWindow();
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+
+    await electronApp.evaluate(({ dialog }, targetRoot) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [targetRoot] });
+    }, libRoot);
+
+    await page.getByRole("button", { name: "Select Music Folder" }).first().click();
+    await expect(page.getByText("Tracks (2)")).toBeVisible({ timeout: 15000 });
+
+    // Edit mood on Track_One and verify persistence
+    await page.getByRole("button", { name: "Edit moods for Track_One" }).click();
+    await page.getByRole("button", { name: "Romantic" }).click();
+    await page.getByRole("button", { name: "Save Moods" }).click();
+    await expect(page.locator("tbody").getByText("Romantic")).toBeVisible();
+
+    // Mock IPC runAgentCommand + continueAgentRun to test full continuation UI flow
+    await page.evaluate(() => {
+      const orig = window.musictrail;
+      window.musictrail.getLlmStatus = async () => ({
+        active_provider: "groq",
+        active_model: "openai/gpt-oss-20b",
+        active_key_configured: true,
+        providers: {
+          groq: { key_configured: true, default_model: "openai/gpt-oss-20b" },
+          nvidia: { key_configured: false, default_model: "" },
+        },
+      });
+      window.musictrail.runAgentCommand = async () => ({
+        thread_id: "e2e-cont",
+        run_id: "e2e-run-1",
+        provider: "groq",
+        model: "openai/gpt-oss-20b",
+        assistant_message: "Found 1 matching track(s), 4 short of 5.",
+        tracks: [],
+        playlists: [],
+        playback_command: null,
+        selected_track_ids: [],
+        playlist_proposal_request: null,
+        clarification_options: ["Relax constraints", "Accept available results"],
+        clarification_actions: [
+          { action: "relax_constraints", label: "Relax constraints" },
+          { action: "accept_available_results", label: "Accept available results" },
+        ],
+        activity: {
+          user_intent: "Find 5 songs",
+          selected_action: "search_local_tracks",
+          parameters: { artist: "Unknown Artist" },
+          goal_description: "Find 5 songs",
+          target_count: 5,
+          explanation: "Found 1 of 5",
+          requires_human_approval: false,
+          action_status: "ready_for_preview",
+          is_implemented: true,
+          execution_status: "insufficient_results",
+          iterations: 1,
+          steps: [],
+          observations: [],
+          requested_count: 5,
+          matched_count: 1,
+          remaining_count: 4,
+          goal_satisfied: false,
+        },
+      });
+      const usedRuns = new Set<string>();
+      window.musictrail.continueAgentRun = async ({ runId, action }) => {
+        if (usedRuns.has(runId)) throw new Error("Continuation is stale.");
+        usedRuns.add(runId);
+        if (action === "relax_constraints") {
+          return {
+            thread_id: "e2e-cont",
+            run_id: "e2e-run-2",
+            provider: "groq",
+            model: "continuation",
+            assistant_message: "Choose which constraint to relax:",
+            tracks: [],
+            playlists: [],
+            playback_command: null,
+            selected_track_ids: [],
+            playlist_proposal_request: null,
+            clarification_options: ["Include related moods", "Accept available results"],
+            clarification_actions: [
+              { action: "include_related_moods", label: "Include related moods" },
+              { action: "accept_available_results", label: "Accept available results" },
+            ],
+            activity: {
+              user_intent: "Relax",
+              selected_action: "relax_constraints",
+              parameters: {},
+              goal_description: "Relax",
+              target_count: 5,
+              explanation: "Choose option",
+              requires_human_approval: false,
+              action_status: "ready_for_preview",
+              is_implemented: true,
+              execution_status: "clarification_needed",
+              iterations: 2,
+              steps: [],
+              observations: [],
+              requested_count: 5,
+              matched_count: 1,
+              remaining_count: 4,
+              goal_satisfied: false,
+            },
+          };
+        }
+        const tracksRes = await orig.getTracks({ rootPath: "" }).catch(() => ({ tracks: [] }));
+        return {
+          thread_id: "e2e-cont",
+          run_id: "e2e-run-3",
+          provider: "groq",
+          model: "continuation",
+          assistant_message: "Accepted 1 available track(s).",
+          tracks: tracksRes.tracks.slice(0, 1),
+          playlists: [],
+          playback_command: null,
+          selected_track_ids: [],
+          playlist_proposal_request: null,
+          clarification_options: [],
+          clarification_actions: [],
+          activity: {
+            user_intent: "Accept",
+            selected_action: action,
+            parameters: {},
+            goal_description: "Accept",
+            target_count: 1,
+            explanation: "Accepted",
+            requires_human_approval: false,
+            action_status: "ready_for_preview",
+            is_implemented: true,
+            execution_status: "completed",
+            iterations: 3,
+            steps: [],
+            observations: [],
+            requested_count: 1,
+            matched_count: 1,
+            remaining_count: 0,
+            goal_satisfied: true,
+          },
+        };
+      };
+    });
+
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    await page.getByLabel("AI Command Input").fill("Find 5 songs by Unknown Artist");
+    await page.getByRole("button", { name: "Send" }).click();
+
+    await expect(page.getByRole("button", { name: "Relax constraints" })).toBeVisible({ timeout: 15000 });
+    await page.getByRole("button", { name: "Relax constraints" }).click();
+    await expect(page.getByRole("button", { name: "Include related moods" })).toBeVisible({ timeout: 10000 });
+
+    // Clicking stale Relax constraints button again surfaces stale error
+    await page.getByRole("button", { name: "Relax constraints" }).first().click();
+    await expect(page.getByRole("alert")).toContainText("stale");
+
+    // Reduce requested count on fresh run_id -> completes goal and renders continuation track cards
+    await page.getByRole("button", { name: "Reduce requested count" }).click();
+    await expect(page.getByText(/Found 2 of 2 requested track\(s\)/)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("assistant-track-results").last()).toBeVisible();
+  } finally {
+    await electronApp.close();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});

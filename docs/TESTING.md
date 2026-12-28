@@ -64,3 +64,8 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - Contextual continuation (`relax_constraints`, `change_search_criteria`) preserving criteria and rejecting stale continuations.
 - Partial-title resolution, `get_track_intelligence`, HITL `update_track_mood` approve/reject, `reset_auto_classifications`, `undo_human_correction`, duplicate classification caching, offline LLM fallback, and Telegram `poll_once`.
 - Frontend Vitest test verifying clarification buttons dispatch `continueAgentRun` instead of raw text prompts.
+
+### Milestone B.1.1 Regression & E2E Tests
+- Preserved `requested_count`, `matched_count`, and `remaining_count` across multi-step `continue_agent_search` calls; verified `relax_constraints` presents explicit choices without silently relaxing multiple constraints; verified `include_unknown_language=True` works independently of `include_related_moods`.
+- Verified `search_local_tracks` insufficient-result context persistence, `accept_available_results`, and separate local audio vs `cloud_enriched` caching.
+- Added 4th Electron E2E test in `frontend/e2e/desktop.spec.ts` covering insufficient artist search, `Relax constraints`, continuation rendering, stale continuation rejection, partial accept, and persistent human mood correction.

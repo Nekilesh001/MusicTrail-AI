@@ -36,6 +36,8 @@ export interface AnalysisProgress {
   total_tracks: number;
   completed_count: number;
   cached_count: number;
+  cloud_enriched_count?: number;
+  cloud_cached_count?: number;
   pending_count: number;
   failed_count: number;
   current_track_id: string | null;
@@ -201,6 +203,7 @@ export interface AgentRunResult {
     target_count: number;
   } | null;
   clarification_options: string[];
+  clarification_actions?: Array<{ action: string; label: string }>;
   activity: {
     user_intent: string;
     selected_action: string;
@@ -464,18 +467,11 @@ export interface MusicTrailAPI {
       | "accept_available_results"
       | "include_related_moods"
       | "include_unknown_language"
+      | "drop_language"
+      | "reduce_count"
       | "cancel_request";
     updatedCriteria?: Record<string, unknown>;
-  }) => Promise<{
-    thread_id: string;
-    run_id: string;
-    action: string;
-    execution_status: string;
-    goal_satisfied: boolean;
-    tracks: TrackItem[];
-    assistant_message: string;
-    clarification_options: string[];
-  }>;
+  }) => Promise<AgentRunResult>;
   updateTrackLanguage?: (args: { trackId: string; language: string }) => Promise<{ ok: boolean }>;
   getTrackIntelligence?: (trackId: string) => Promise<Record<string, unknown>>;
   confirmTrackClassification?: (trackId: string) => Promise<{ ok: boolean }>;

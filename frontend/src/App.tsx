@@ -1130,11 +1130,9 @@ export function App() {
                         id: `cont-${Date.now()}`,
                         role: "assistant",
                         text: res.assistant_message,
+                        result: res,
                       },
                     ]);
-                    if (res.tracks.length > 0) {
-                      setTracks((prev) => (prev.length ? prev : res.tracks));
-                    }
                   })
                   .catch((err) => {
                     setAiError(err instanceof Error ? err.message : "Continuation action failed.");
