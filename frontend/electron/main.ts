@@ -144,11 +144,17 @@ function startBackend(): Promise<void> {
   return new Promise((resolve, reject) => {
     const repoRoot = path.resolve(__dirname, "..", "..");
     const backendDir = path.join(repoRoot, "backend");
-    const pythonExe = resolvePythonExecutable();
+    const packagedBackendExe = app.isPackaged
+      ? path.join(process.resourcesPath, "backend", "musictrail-backend.exe")
+      : "";
+    const usePackagedExe = Boolean(packagedBackendExe && fs.existsSync(packagedBackendExe));
+    const command = usePackagedExe ? packagedBackendExe : resolvePythonExecutable();
+    const args = usePackagedExe ? [] : ["-m", "app.main"];
+    const spawnCwd = usePackagedExe ? path.dirname(packagedBackendExe) : backendDir;
     const dbPath = path.join(app.getPath("userData"), "musictrail.db");
 
-    const child = spawn(pythonExe, ["-m", "app.main"], {
-      cwd: backendDir,
+    const child = spawn(command, args, {
+      cwd: spawnCwd,
       env: {
         ...process.env,
         MUSICTRAIL_HOST: "127.0.0.1",
