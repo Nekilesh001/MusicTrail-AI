@@ -25,3 +25,8 @@ Schema updates use a versioned `schema_migrations` table (`LATEST_SCHEMA_VERSION
 - Every agent command updates `conversations` and `agent_runs` in SQLite.
 - On restart, the UI restores the active conversation (`GET /api/conversations`) and any interrupted runs (`GET /api/agent/pending-approvals`), allowing the user to **Approve**, **Reject**, **Cancel**, or request **Alternatives**.
 - Playback confirmation (`acknowledge_playback`) tracks `playback_session_id` and `is_resume`: resuming a paused track continues the same listening session without adding duplicate `recently_played` entries, while deliberate replays create new events and `GET /api/agent/recently-played?distinct=true` provides a deduplicated view.
+
+
+## Milestone B.1 Contextual Continuation & Track Correction HITL
+- **Persisted Search Contexts (`agent_search_contexts`)**: Stores `thread_id`, `run_id`, `mood`, `activity`, `artist`, `language`, `requested_count`, `excluded_artists`, `rejected_track_ids`, and `previous_results` for typed continuation actions (`POST /api/agent/continue`), rejecting stale or already-consumed continuations.
+- **HITL Classification Edits & Undo**: `update_track_mood` and `update_track_language` interrupt at `approval_gate` before writing to SQLite (`track_moods`, `track_languages`). Snapshots in `track_intelligence_meta.previous_human_snapshot_json` support `undo_human_correction` without modifying audio files.

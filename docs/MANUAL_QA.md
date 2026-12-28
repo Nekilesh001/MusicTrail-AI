@@ -41,3 +41,11 @@
 - [ ] **Discover**: Search MusicBrainz for an artist/song, inspect Cover Art Archive artwork, related artists, and `Local Playable` vs `Online Metadata` badges.
 - [ ] **Music Inbox & Organization**: Import audio files or monitor a folder, preview organization by Mood/Artist, approve, and test **Undo**.
 - [ ] **Telegram (Optional)**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` in `.env`, send `/status`, `/pending`, `/approve <run_id>`.
+
+
+## Milestone B.1 Manual Verification Checklist
+- [ ] Search `"Find 5 emotional English songs"` on tracks without `"English"` in their filename after classifying/overriding language to `English`.
+- [ ] Verify tracks with `Unknown` language are reported separately (`Include unknown-language tracks`) rather than silently matched or dropped.
+- [ ] Click **Relax constraints** or **Change search criteria** in AI Assistant and verify original criteria are preserved without sending raw button text as an isolated prompt.
+- [ ] Ask `"What mood is <partial title>?"`, `"Why did you recommend this song?"`, and `"Mark this song as romantic"` (approve/reject HITL).
+- [ ] Click **Retry Failed** and **Reset Auto Classifications** in Settings and verify human overrides remain intact.

@@ -73,6 +73,19 @@ interface CommandCenterProps {
   onEditTrackMoods?: (track: TrackItem, moods: string[]) => void;
   rootPath?: string;
   onStop?: () => void;
+  onOpenSettings?: () => void;
+  onContinueAction?: (args: {
+    threadId: string;
+    runId: string;
+    action:
+      | "relax_constraints"
+      | "change_search_criteria"
+      | "accept_available_results"
+      | "include_related_moods"
+      | "include_unknown_language"
+      | "cancel_request";
+    updatedCriteria?: Record<string, unknown>;
+  }) => void;
 }
 
 export function CommandCenter({
@@ -103,10 +116,16 @@ export function CommandCenter({
   onEditTrackMoods,
   rootPath = "",
   onStop,
+  onOpenSettings,
+  onContinueAction,
 }: CommandCenterProps) {
   const [expandedActivityIds, setExpandedActivityIds] = useState<Set<string>>(
     new Set()
   );
+  const [editingCriteriaRunId, setEditingCriteriaRunId] = useState<string | null>(null);
+  const [criteriaMood, setCriteriaMood] = useState("");
+  const [criteriaLang, setCriteriaLang] = useState("");
+  const [criteriaArtist, setCriteriaArtist] = useState("");
   const [recording, setRecording] = useState(false);
   const [voiceLang, setVoiceLang] = useState("auto");
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
@@ -372,17 +391,93 @@ export function CommandCenter({
                     )}
 
                   {res && res.clarification_options.length > 0 && (
-                    <div className="button-row" style={{ marginTop: 8 }}>
-                      {res.clarification_options.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => onSubmit(opt)}
-                        >
-                          {opt}
-                        </button>
-                      ))}
+                    <div style={{ marginTop: 8 }}>
+                      <div className="button-row" style={{ flexWrap: "wrap" }}>
+                        {res.clarification_options.map((opt) => {
+                          const low = opt.toLowerCase();
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                if (low.includes("settings") || low.includes("analyze")) {
+                                  onOpenSettings?.();
+                                  return;
+                                }
+                                if (low.includes("change") && low.includes("criteria")) {
+                                  setEditingCriteriaRunId(res.run_id);
+                                  setCriteriaMood(String(res.activity.parameters.mood || ""));
+                                  setCriteriaLang(String(res.activity.parameters.language || ""));
+                                  setCriteriaArtist(String(res.activity.parameters.artist || ""));
+                                  return;
+                                }
+                                if (onContinueAction) {
+                                  const act = low.includes("relax")
+                                    ? "relax_constraints"
+                                    : low.includes("unknown")
+                                    ? "include_unknown_language"
+                                    : low.includes("accept")
+                                    ? "accept_available_results"
+                                    : low.includes("cancel")
+                                    ? "cancel_request"
+                                    : "include_related_moods";
+                                  onContinueAction({
+                                    threadId: res.thread_id,
+                                    runId: res.run_id,
+                                    action: act,
+                                  });
+                                } else {
+                                  onSubmit(opt);
+                                }
+                              }}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {editingCriteriaRunId === res.run_id && onContinueAction && (
+                        <div className="filters-row" style={{ marginTop: 8, padding: 0, borderBottom: "none" }}>
+                          <input
+                            type="text"
+                            placeholder="Mood (e.g. Relaxing)"
+                            value={criteriaMood}
+                            onChange={(e) => setCriteriaMood(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            placeholder="Language (e.g. English)"
+                            value={criteriaLang}
+                            onChange={(e) => setCriteriaLang(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            placeholder="Artist (optional)"
+                            value={criteriaArtist}
+                            onChange={(e) => setCriteriaArtist(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={() => {
+                              onContinueAction({
+                                threadId: res.thread_id,
+                                runId: res.run_id,
+                                action: "change_search_criteria",
+                                updatedCriteria: {
+                                  mood: criteriaMood.trim() || null,
+                                  language: criteriaLang.trim() || null,
+                                  artist: criteriaArtist.trim() || null,
+                                },
+                              });
+                              setEditingCriteriaRunId(null);
+                            }}
+                          >
+                            Apply Criteria
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 

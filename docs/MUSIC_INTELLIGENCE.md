@@ -35,3 +35,8 @@ MusicTrail AI extracts local acoustic descriptors using **Librosa**, **SoundFile
 - **Soft Preferences**: Mood confidence (human labels receive a +0.25 precedence bonus), activity match, preferred genres, preferred artists, and `good_match`/`like` feedback.
 - Confident matches (`score >= 0.25`) are separated from `low_confidence_suggestions`.
 - Users can record `good_match`, `not_a_match`, edit track moods, or reset all learned preferences in Settings.
+
+
+## Milestone B.1 Updates
+- **Persistent Language Classification (`track_languages`, `CLASSIFICATION_VERSION = 2`)**: Priority `human` > `metadata` (embedded tag or non-Latin script) > `llm_enrichment` > `folder_hint` > `Unknown`. Never assumes ASCII characters mean English.
+- **Synonym Normalization & Zero-Evidence Separation**: `MOOD_SYNONYMS` (`love` → `Romantic`, `heartbreak` → `Sad`, `chill` → `Relaxing`) and `ACTIVITY_SYNONYMS` (`night drive` → `Late Night Drive`), weighted `RELATED_MOODS`, and removal of the artificial 5% minimum score floor (`insufficient_evidence` separated from `strong_matches` and `related_suggestions`).

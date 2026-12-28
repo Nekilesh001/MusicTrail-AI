@@ -27,12 +27,13 @@ interface AISettingsProps {
   analysisProgress?: AnalysisProgress | null;
   cloudEnrichment?: boolean;
   learnedPrefs?: LearnedPreference[];
-  onStartAnalysis?: (mode: "all" | "new") => void;
+  onStartAnalysis?: (mode: "all" | "new" | "retry_failed") => void;
   onPauseAnalysis?: () => void;
   onResumeAnalysis?: () => void;
   onCancelAnalysis?: () => void;
   onToggleCloudEnrichment?: (val: boolean) => void;
   onResetPreferences?: () => void;
+  onResetAutoClassifications?: () => void;
 }
 
 export function AISettings({
@@ -60,6 +61,7 @@ export function AISettings({
   onCancelAnalysis,
   onToggleCloudEnrichment,
   onResetPreferences,
+  onResetAutoClassifications,
 }: AISettingsProps) {
   const [modelSearch, setModelSearch] = useState("");
   const providerInfo = llmStatus?.providers[provider];
@@ -255,6 +257,13 @@ export function AISettings({
             >
               <span>Analyze New Songs</span>
             </button>
+            <button
+              type="button"
+              disabled={!rootPath || analysisProgress?.status === "running"}
+              onClick={() => onStartAnalysis("retry_failed")}
+            >
+              <span>Retry Failed</span>
+            </button>
             {analysisProgress?.status === "running" && onPauseAnalysis && (
               <button type="button" onClick={onPauseAnalysis}>
                 <Pause size={14} />
@@ -300,6 +309,11 @@ export function AISettings({
                 <RotateCcw size={14} />
                 <span>Reset Learned Preferences</span>
               </button>
+              {onResetAutoClassifications && (
+                <button type="button" onClick={onResetAutoClassifications}>
+                  <span>Reset Auto Classifications</span>
+                </button>
+              )}
             </div>
           )}
         </div>

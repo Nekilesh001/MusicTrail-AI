@@ -56,3 +56,11 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - `npm --prefix frontend run build`
 - `npm --prefix frontend run dev:desktop`
 - Manual QA checklist: [docs/MANUAL_QA.md](MANUAL_QA.md)
+
+
+### Milestone B.1 Regression Tests (`backend/tests/test_milestone_b1.py` & `frontend/src/App.test.tsx`)
+- English track without `"English"` in path, `Unknown` language separation, `include_unknown_language`, Emotional/Romantic English search.
+- Mood/activity synonym normalization, zero-evidence `0.0` confidence (no 5% floor), human exclusions enforcement.
+- Contextual continuation (`relax_constraints`, `change_search_criteria`) preserving criteria and rejecting stale continuations.
+- Partial-title resolution, `get_track_intelligence`, HITL `update_track_mood` approve/reject, `reset_auto_classifications`, `undo_human_correction`, duplicate classification caching, offline LLM fallback, and Telegram `poll_once`.
+- Frontend Vitest test verifying clarification buttons dispatch `continueAgentRun` instead of raw text prompts.

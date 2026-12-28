@@ -622,7 +622,7 @@ function registerIpcHandlers(): void {
     const authorized = requireAuthorizedRoot(rootPath);
     return callBackend("POST", "/api/analysis/start", {
       root_path: authorized,
-      mode: mode === "new" || mode === "track" ? mode : "all",
+      mode: mode === "new" || mode === "track" || mode === "retry_failed" ? mode : "all",
       track_id: typeof trackId === "string" ? trackId : undefined,
       cloud_enrichment: cloudEnrichment === true,
     });
@@ -977,6 +977,73 @@ function registerIpcHandlers(): void {
   ipcMain.handle("musictrail:getTelegramStatus", async (event) => {
     validateSender(event);
     return callBackend("GET", "/api/telegram/status");
+  });
+
+  ipcMain.handle("musictrail:startTelegramPolling", async (event, rootPath?: unknown) => {
+    validateSender(event);
+    const qs = typeof rootPath === "string" && rootPath.trim()
+      ? `?root_path=${encodeURIComponent(requireAuthorizedRoot(rootPath))}`
+      : "";
+    return callBackend("POST", `/api/telegram/poll/start${qs}`, {});
+  });
+
+  ipcMain.handle("musictrail:stopTelegramPolling", async (event) => {
+    validateSender(event);
+    return callBackend("POST", "/api/telegram/poll/stop", {});
+  });
+
+  ipcMain.handle("musictrail:continueAgentRun", async (event, args: unknown) => {
+    validateSender(event);
+    const { threadId, runId, action, updatedCriteria } = (args || {}) as {
+      threadId?: unknown;
+      runId?: unknown;
+      action?: unknown;
+      updatedCriteria?: unknown;
+    };
+    if (typeof threadId !== "string" || typeof runId !== "string" || typeof action !== "string") {
+      throw new Error("Invalid continuation payload.");
+    }
+    return callBackend("POST", "/api/agent/continue", {
+      thread_id: threadId,
+      run_id: runId,
+      action,
+      updated_criteria: updatedCriteria && typeof updatedCriteria === "object" ? updatedCriteria : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:updateTrackLanguage", async (event, args: unknown) => {
+    validateSender(event);
+    const { trackId, language } = (args || {}) as { trackId?: unknown; language?: unknown };
+    if (typeof trackId !== "string" || typeof language !== "string" || !language.trim()) {
+      throw new Error("Invalid language update payload.");
+    }
+    return callBackend("PUT", `/api/tracks/${encodeURIComponent(trackId.trim())}/language`, {
+      language: language.trim(),
+    });
+  });
+
+  ipcMain.handle("musictrail:getTrackIntelligence", async (event, trackId: unknown) => {
+    validateSender(event);
+    if (typeof trackId !== "string" || !trackId.trim()) throw new Error("Invalid trackId.");
+    return callBackend("GET", `/api/tracks/${encodeURIComponent(trackId.trim())}/intelligence`);
+  });
+
+  ipcMain.handle("musictrail:confirmTrackClassification", async (event, trackId: unknown) => {
+    validateSender(event);
+    if (typeof trackId !== "string" || !trackId.trim()) throw new Error("Invalid trackId.");
+    return callBackend("POST", `/api/tracks/${encodeURIComponent(trackId.trim())}/confirm`, {});
+  });
+
+  ipcMain.handle("musictrail:undoTrackCorrection", async (event, trackId: unknown) => {
+    validateSender(event);
+    if (typeof trackId !== "string" || !trackId.trim()) throw new Error("Invalid trackId.");
+    return callBackend("POST", `/api/tracks/${encodeURIComponent(trackId.trim())}/undo-correction`, {});
+  });
+
+  ipcMain.handle("musictrail:resetAutoClassifications", async (event, trackId?: unknown) => {
+    validateSender(event);
+    const qs = typeof trackId === "string" && trackId.trim() ? `?track_id=${encodeURIComponent(trackId.trim())}` : "";
+    return callBackend("POST", `/api/intelligence/reset-auto${qs}`, {});
   });
 
   ipcMain.handle(

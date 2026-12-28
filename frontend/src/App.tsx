@@ -1116,6 +1116,31 @@ export function App() {
                 commandSeq.current += 1;
                 setAiSubmitting(false);
               }}
+              onOpenSettings={() => setActiveSection("settings")}
+              onContinueAction={(args) => {
+                setAiError(null);
+                setAiSubmitting(true);
+                void window.musictrail
+                  .continueAgentRun?.(args)
+                  .then((res) => {
+                    if (!res) return;
+                    setAiMessages((prev) => [
+                      ...prev,
+                      {
+                        id: `cont-${Date.now()}`,
+                        role: "assistant",
+                        text: res.assistant_message,
+                      },
+                    ]);
+                    if (res.tracks.length > 0) {
+                      setTracks((prev) => (prev.length ? prev : res.tracks));
+                    }
+                  })
+                  .catch((err) => {
+                    setAiError(err instanceof Error ? err.message : "Continuation action failed.");
+                  })
+                  .finally(() => setAiSubmitting(false));
+              }}
               onNewConversation={() => {
                 void window.musictrail
                   .createConversation?.("New Conversation")
@@ -1246,6 +1271,14 @@ export function App() {
                   void window.musictrail
                     .resetLearnedPreferences?.()
                     .then(() => setLearnedPrefs([]))
+                    .catch(() => { });
+                }}
+                onResetAutoClassifications={() => {
+                  void window.musictrail
+                    .resetAutoClassifications?.()
+                    .then(() => {
+                      if (rootPath) void loadLibraryData(rootPath);
+                    })
                     .catch(() => { });
                 }}
                 onFetchModels={() => void handleFetchModels()}

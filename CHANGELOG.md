@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added & Fixed
+- **Milestone B.1 (Music Intelligence & Contextual Agent Corrections):**
+  - **Real Language Classification (`database.py` Migration v5, `mood_classifier.py`, `recommendation.py`):** Added persistent `track_languages` and `track_intelligence_meta` tables. Replaced literal filename/path substring matching with priority-ordered classification (`human` > `metadata` / Unicode script > `llm_enrichment` > `folder_hint` > `Unknown`). Never assumes ASCII means English; reports `unknown_language_count` separately.
+  - **Recommendation Engine Corrections (`recommendation.py`):** Removed artificial 5% minimum score floor (zero-evidence tracks get `0.0` confidence in `insufficient_evidence`), added canonical mood/activity synonym normalization (`love` → `Romantic`, `night drive` → `Late Night Drive`), weighted related-mood matching, and separated `strong_matches`, `related_suggestions`, and `insufficient_evidence`.
+  - **Contextual Continuation & 7 New Agent Tools (`schemas.py`, `prompts.py`, `agent_runner.py`, `CommandCenter.tsx`):** Added `agent_search_contexts` and `POST /api/agent/continue` so clarification buttons dispatch typed actions (`relax_constraints`, `change_search_criteria`, `accept_available_results`, `include_unknown_language`, `cancel_request`) and reject stale continuations. Implemented `get_track_intelligence`, `explain_recommendation`, `update_track_mood` (HITL-gated), `update_track_language` (HITL-gated), `find_similar_local_tracks`, `refine_search`, and `relax_constraints` with partial-title resolution and `undo_human_correction`.
+  - **Telegram Incoming Polling (`telegram_service.py`):** Added `getUpdates` background polling (`poll_once`, `start_polling`, `stop_polling`).
+  - **Tests:** Added `backend/tests/test_milestone_b1.py` and Vitest structured-continuation test in `frontend/src/App.test.tsx`.
+
 ### Added
 - **Milestone B (Voice, Bulk Input, Online Discovery, Music Inbox, Intelligent Organization & Optional Telegram Bot):**
   - **Milestone A Review Corrections:** Multi-step autonomous chaining (`search_by_mood`/`search_local_tracks` -> `create_playlist`), agent `storage_mode` support (`reference` & `physical_folder`), hardened `resume_agent_run` & `apply_proposal_node` (validating thread/run match, expiry, storage mode, exact track order, destination, source availability, and `execution_receipts` idempotency), and visible frontend approval errors.

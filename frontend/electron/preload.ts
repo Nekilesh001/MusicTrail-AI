@@ -162,7 +162,7 @@ contextBridge.exposeInMainWorld("musictrail", {
   }) => ipcRenderer.invoke("musictrail:acknowledgePlayback", args),
   startAnalysis: (args: {
     rootPath: string;
-    mode?: "all" | "new" | "track";
+    mode?: "all" | "new" | "track" | "retry_failed";
     trackId?: string;
     cloudEnrichment?: boolean;
   }) => ipcRenderer.invoke("musictrail:startAnalysis", args),
@@ -252,6 +252,31 @@ contextBridge.exposeInMainWorld("musictrail", {
   undoOrganization: (opId: string) => ipcRenderer.invoke("musictrail:undoOrganization", opId),
   getOrganizationHistory: () => ipcRenderer.invoke("musictrail:getOrganizationHistory"),
   getTelegramStatus: () => ipcRenderer.invoke("musictrail:getTelegramStatus"),
+  startTelegramPolling: (rootPath?: string) =>
+    ipcRenderer.invoke("musictrail:startTelegramPolling", rootPath),
+  stopTelegramPolling: () => ipcRenderer.invoke("musictrail:stopTelegramPolling"),
+  continueAgentRun: (args: {
+    threadId: string;
+    runId: string;
+    action:
+      | "relax_constraints"
+      | "change_search_criteria"
+      | "accept_available_results"
+      | "include_related_moods"
+      | "include_unknown_language"
+      | "cancel_request";
+    updatedCriteria?: Record<string, unknown>;
+  }) => ipcRenderer.invoke("musictrail:continueAgentRun", args),
+  updateTrackLanguage: (args: { trackId: string; language: string }) =>
+    ipcRenderer.invoke("musictrail:updateTrackLanguage", args),
+  getTrackIntelligence: (trackId: string) =>
+    ipcRenderer.invoke("musictrail:getTrackIntelligence", trackId),
+  confirmTrackClassification: (trackId: string) =>
+    ipcRenderer.invoke("musictrail:confirmTrackClassification", trackId),
+  undoTrackCorrection: (trackId: string) =>
+    ipcRenderer.invoke("musictrail:undoTrackCorrection", trackId),
+  resetAutoClassifications: (trackId?: string) =>
+    ipcRenderer.invoke("musictrail:resetAutoClassifications", trackId),
   openPlaylistsFolder: (rootPath: string): Promise<boolean> =>
     ipcRenderer.invoke("musictrail:openPlaylistsFolder", rootPath),
 });

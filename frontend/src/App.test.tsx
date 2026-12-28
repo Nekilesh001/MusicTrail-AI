@@ -658,4 +658,72 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     await waitFor(() => expect(api.createBulkBatch).toHaveBeenCalled());
     expect(screen.getByText("found_local")).toBeInTheDocument();
   });
+
+  it("dispatches structured continuation actions instead of raw text prompts", async () => {
+    const api = createMockApi(false);
+    api.runAgentCommand = vi.fn().mockResolvedValue({
+      thread_id: "t-struct",
+      run_id: "run-struct-1",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Found 0 matching tracks.",
+      tracks: [],
+      playlists: [],
+      playback_command: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      clarification_options: ["Relax constraints", "Cancel the request"],
+      activity: {
+        user_intent: "Find relaxing songs",
+        selected_action: "search_by_mood",
+        parameters: { mood: "Relaxing", language: "English" },
+        goal_description: "Find relaxing songs",
+        target_count: 5,
+        explanation: "Searching",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "insufficient_results",
+        iterations: 1,
+        steps: [],
+        observations: [],
+        requested_count: 5,
+        matched_count: 0,
+        remaining_count: 5,
+        goal_satisfied: false,
+      },
+    });
+    api.continueAgentRun = vi.fn().mockResolvedValue({
+      thread_id: "t-struct",
+      run_id: "run-struct-1",
+      action: "relax_constraints",
+      execution_status: "completed",
+      goal_satisfied: true,
+      tracks: [],
+      assistant_message: "Found 1 track(s) using relax constraints.",
+      clarification_options: [],
+    });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("AI Assistant"));
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Find 5 relaxing English songs" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    await waitFor(() => expect(screen.getByText("Relax constraints")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Relax constraints"));
+
+    await waitFor(() =>
+      expect(api.continueAgentRun).toHaveBeenCalledWith({
+        threadId: "t-struct",
+        runId: "run-struct-1",
+        action: "relax_constraints",
+      })
+    );
+    expect(api.runAgentCommand).toHaveBeenCalledTimes(1);
+  });
 });

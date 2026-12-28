@@ -338,7 +338,7 @@ export interface MusicTrailAPI {
   }>;
   startAnalysis?: (args: {
     rootPath: string;
-    mode?: "all" | "new" | "track";
+    mode?: "all" | "new" | "track" | "retry_failed";
     trackId?: string;
     cloudEnrichment?: boolean;
   }) => Promise<AnalysisProgress>;
@@ -447,7 +447,40 @@ export interface MusicTrailAPI {
   applyOrganization?: (args: { opId: string; approved: boolean }) => Promise<Record<string, unknown>>;
   undoOrganization?: (opId: string) => Promise<Record<string, unknown>>;
   getOrganizationHistory?: () => Promise<{ history: Array<Record<string, unknown>> }>;
-  getTelegramStatus?: () => Promise<{ configured: boolean; token_configured: boolean; allowed_user_count: number }>;
+  getTelegramStatus?: () => Promise<{
+    configured: boolean;
+    token_configured: boolean;
+    allowed_user_count: number;
+    polling?: boolean;
+  }>;
+  startTelegramPolling?: (rootPath?: string) => Promise<Record<string, unknown>>;
+  stopTelegramPolling?: () => Promise<Record<string, unknown>>;
+  continueAgentRun?: (args: {
+    threadId: string;
+    runId: string;
+    action:
+      | "relax_constraints"
+      | "change_search_criteria"
+      | "accept_available_results"
+      | "include_related_moods"
+      | "include_unknown_language"
+      | "cancel_request";
+    updatedCriteria?: Record<string, unknown>;
+  }) => Promise<{
+    thread_id: string;
+    run_id: string;
+    action: string;
+    execution_status: string;
+    goal_satisfied: boolean;
+    tracks: TrackItem[];
+    assistant_message: string;
+    clarification_options: string[];
+  }>;
+  updateTrackLanguage?: (args: { trackId: string; language: string }) => Promise<{ ok: boolean }>;
+  getTrackIntelligence?: (trackId: string) => Promise<Record<string, unknown>>;
+  confirmTrackClassification?: (trackId: string) => Promise<{ ok: boolean }>;
+  undoTrackCorrection?: (trackId: string) => Promise<{ ok: boolean }>;
+  resetAutoClassifications?: (trackId?: string) => Promise<{ ok: boolean }>;
   openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 
