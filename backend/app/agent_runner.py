@@ -54,6 +54,7 @@ from .playlists import (
     build_playlist_preview,
     compute_file_fingerprint,
     discover_disk_playlists,
+    read_m3u8_playlist,
     resolve_safe_playlist_destination,
     validate_playlist_name,
     write_m3u8_playlist,
@@ -84,6 +85,7 @@ class AgentGraphState(TypedDict):
     steps: list[dict[str, Any]]
     assistant_message: str
     tracks: list[dict[str, Any]]
+    online_candidates: list[dict[str, Any]]
     playlists: list[dict[str, Any]]
     playback_command: dict[str, Any] | None
     playlist_proposal_request: dict[str, Any] | None
@@ -401,6 +403,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
         pending_goal = gs["wm_pending_goal"]
 
         matched_tracks = list(gs["tracks"])
+        online_candidates = list(gs.get("online_candidates", []))
         found_playlists = list(gs["playlists"])
         playback_cmd = gs["playback_command"]
         proposal_req = gs["playlist_proposal_request"]
@@ -1362,66 +1365,287 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
             disc = MusicDiscoveryService()
             with get_connection(db_path) as conn:
                 try:
+                    lib_id = None
+                    local_by_key: dict[tuple[str, str], str] = {}
+                    if gs["root_path"]:
+                        lib = get_library_by_root(conn, str(Path(gs["root_path"]).resolve()))
+                        if lib:
+                            lib_id = int(lib["id"])
+                            for lt in query_tracks(conn, library_id=lib_id):
+                                k = (
+                                    str(lt.get("title", "")).strip().lower(),
+                                    str(lt.get("artist", "")).strip().lower(),
+                                )
+                                local_by_key[k] = str(lt["track_id"])
+
+                    req_qty = int(params.get("limit") or decision.target_count or 5)
+                    requested_count = req_qty
+
                     if action == "get_artist_top_tracks":
                         info = disc.get_artist_details(conn, artist_name=str(params["artist"]))
                         top_recs = info.get("popular_recordings", [])
-                        made_progress = True
-                        goal_satisfied = True
-                        result_count = len(top_recs)
-                        titles = ", ".join(str(r.get("title")) for r in top_recs[:5])
-                        assistant_message = (
-                            f"Top recordings for {info['name']}: {titles}."
-                            if top_recs
-                            else f"Found artist {info['name']} on MusicBrainz (genres: {', '.join(info.get('genres', [])[:4]) or 'N/A'})."
-                        )
-                        step_outcome = assistant_message
+                        if not top_recs:
+                            online_candidates = []
+                            matched_tracks = []
+                            matched_count = 0
+                            remaining_count = req_qty
+                            result_count = 0
+                            made_progress = True
+                            goal_satisfied = False
+                            execution_status = "insufficient_results"
+                            genres_note = ", ".join(info.get("genres", [])[:4]) or "N/A"
+                            assistant_message = (
+                                f"ListenBrainz popularity rankings are unavailable for {info['name']} "
+                                f"(genres: {genres_note}). I have not fabricated rankings. "
+                                f"Would you like me to search ordinary MusicBrainz recordings or your local library instead?"
+                            )
+                            clarification_options = [
+                                "Search ordinary recordings",
+                                "Search local tracks",
+                                "Cancel",
+                            ]
+                            clarification_actions = [
+                                {"action": "change_search_criteria", "label": "Search ordinary recordings"},
+                                {"action": "cancel_request", "label": "Cancel"},
+                            ]
+                            step_outcome = assistant_message
+                        else:
+                            sliced = top_recs[:req_qty]
+                            online_candidates = []
+                            for r in sliced:
+                                r_title = str(r.get("title") or "Unknown")
+                                r_artist = str(info["name"])
+                                local_tid = local_by_key.get((r_title.strip().lower(), r_artist.strip().lower()))
+                                online_candidates.append(
+                                    {
+                                        "mbid": str(r.get("recording_mbid") or r.get("mbid") or ""),
+                                        "title": r_title,
+                                        "artist": r_artist,
+                                        "album": "",
+                                        "duration_sec": None,
+                                        "artwork_url": None,
+                                        "external_url": (
+                                            f"https://musicbrainz.org/recording/{r.get('recording_mbid')}"
+                                            if r.get("recording_mbid")
+                                            else ""
+                                        ),
+                                        "source": "ListenBrainz",
+                                        "listen_count": r.get("total_listen_count"),
+                                        "availability_status": "local_playable" if local_tid else "online_metadata",
+                                        "local_track_id": local_tid,
+                                        "authorized_download_url": None,
+                                    }
+                                )
+                            matched_tracks = []
+                            result_count = len(online_candidates)
+                            matched_count = result_count
+                            remaining_count = max(0, req_qty - matched_count)
+                            made_progress = True
+                            if matched_count >= req_qty:
+                                goal_satisfied = True
+                                execution_status = "completed"
+                                titles = ", ".join(c["title"] for c in online_candidates[:5])
+                                assistant_message = f"Top recordings for {info['name']} ({matched_count}): {titles}."
+                            else:
+                                goal_satisfied = False
+                                execution_status = "insufficient_results"
+                                assistant_message = (
+                                    f"Found {matched_count} of {req_qty} popular recording(s) for {info['name']}."
+                                )
+                                clarification_options = ["Accept available results", "Cancel"]
+                                clarification_actions = [
+                                    {"action": "accept_available_results", "label": "Accept available results"},
+                                    {"action": "cancel_request", "label": "Cancel"},
+                                ]
+                            step_outcome = assistant_message
                     else:
-                        lib_id = None
-                        if gs["root_path"]:
-                            lib = get_library_by_root(conn, str(Path(gs["root_path"]).resolve()))
-                            if lib:
-                                lib_id = int(lib["id"])
                         res_mb = disc.search_recordings(
                             conn,
                             title=params.get("query"),
                             artist=params.get("artist"),
                             library_id=lib_id,
-                            limit=5,
+                            limit=req_qty,
                         )
-                        made_progress = True
-                        goal_satisfied = len(res_mb["items"]) > 0
-                        result_count = len(res_mb["items"])
-                        assistant_message = (
-                            f"Found {result_count} online metadata match(es) on MusicBrainz."
-                            if result_count > 0
-                            else "No online metadata matches found on MusicBrainz."
-                        )
+                        items_mb = res_mb.get("items", [])
+                        online_candidates = [
+                            {
+                                **item,
+                                "authorized_download_url": item.get("authorized_download_url"),
+                            }
+                            for item in items_mb
+                        ]
+                        matched_tracks = []
+                        result_count = len(online_candidates)
+                        matched_count = result_count
+                        remaining_count = max(0, req_qty - matched_count)
+                        made_progress = result_count > 0
+                        if result_count == 0:
+                            goal_satisfied = False
+                            execution_status = "insufficient_results"
+                            assistant_message = "No online metadata matches found on MusicBrainz."
+                        elif remaining_count > 0 and decision.target_count is not None:
+                            goal_satisfied = False
+                            execution_status = "insufficient_results"
+                            assistant_message = (
+                                f"Found {matched_count} of {req_qty} online metadata match(es) on MusicBrainz."
+                            )
+                            clarification_options = ["Accept available results", "Cancel"]
+                            clarification_actions = [
+                                {"action": "accept_available_results", "label": "Accept available results"},
+                                {"action": "cancel_request", "label": "Cancel"},
+                            ]
+                        else:
+                            goal_satisfied = True
+                            execution_status = "completed"
+                            assistant_message = (
+                                f"Found {result_count} online metadata match(es) on MusicBrainz. "
+                                f"Select a candidate below to inspect or play if available locally."
+                            )
                         step_outcome = assistant_message
                 except DiscoveryError as exc:
                     execution_status = "blocked"
+                    goal_satisfied = False
                     assistant_message = exc.message
                     step_outcome = exc.message
 
         elif action == "add_to_playlist":
-            # Reuse create_playlist proposal & HITL flow safely
             pl_name = str(params["playlist_name"])
             candidate_ids = list(wm_state.get("selected_tracks", [])) or [str(t["track_id"]) for t in last_results]
-            if candidate_ids:
-                proposal_req = {
-                    "name": pl_name,
-                    "track_ids": candidate_ids,
-                    "target_count": len(candidate_ids),
-                    "storage_mode": params.get("storage_mode") or "reference",
-                }
-                execution_status = "awaiting_human_approval"
-                made_progress = True
-                result_count = len(candidate_ids)
-                assistant_message = f"Prepared addition of {result_count} track(s) to '{pl_name}' for approval."
-                step_outcome = assistant_message
-            else:
+            if not candidate_ids:
                 execution_status = "clarification_needed"
+                goal_satisfied = False
                 assistant_message = "No tracks selected to add to playlist."
                 step_outcome = assistant_message
+            else:
+                try:
+                    safe_name = validate_playlist_name(pl_name)
+                except ValueError as exc:
+                    execution_status = "clarification_needed"
+                    goal_satisfied = False
+                    assistant_message = str(exc)
+                    step_outcome = str(exc)
+                else:
+                    existing_ids: list[str] = []
+                    newly_added_ids: list[str] = []
+                    skipped_duplicates: list[str] = []
+                    pending_approval = None
+
+                    if gs["root_path"]:
+                        with get_connection(db_path) as conn:
+                            resolved_root = Path(gs["root_path"]).resolve()
+                            lib = get_library_by_root(conn, str(resolved_root))
+                            if lib:
+                                all_lib_tracks = query_tracks(conn, library_id=int(lib["id"]))
+                                tracks_by_rel = {str(t["rel_path"]): t for t in all_lib_tracks}
+                                tracks_by_id = {str(t["track_id"]): t for t in all_lib_tracks}
+                                try:
+                                    existing_pl = read_m3u8_playlist(resolved_root, safe_name, tracks_by_rel)
+                                    for entry in existing_pl.get("entries", []):
+                                        tid = entry.get("track_id")
+                                        if tid and tid not in existing_ids:
+                                            existing_ids.append(str(tid))
+                                except FileNotFoundError:
+                                    existing_ids = []
+
+                                existing_set = set(existing_ids)
+                                for cid in candidate_ids:
+                                    if cid in existing_set or cid in newly_added_ids:
+                                        if cid not in skipped_duplicates:
+                                            skipped_duplicates.append(cid)
+                                    elif cid in tracks_by_id:
+                                        newly_added_ids.append(cid)
+
+                                if existing_ids and not newly_added_ids:
+                                    execution_status = "completed"
+                                    goal_satisfied = True
+                                    made_progress = True
+                                    result_count = 0
+                                    assistant_message = (
+                                        f"All {len(skipped_duplicates)} selected track(s) are already in "
+                                        f"'{safe_name}' ({len(existing_ids)} existing track(s) preserved)."
+                                    )
+                                    step_outcome = assistant_message
+                                else:
+                                    final_ids = existing_ids + newly_added_ids
+                                    final_tracks = get_tracks_by_ids(conn, int(lib["id"]), final_ids)
+                                    prefs = get_preferences(conn)
+                                    pref_storage = prefs.get("preferred_storage_mode")
+                                    storage_mode = (
+                                        params.get("storage_mode")
+                                        or (pref_storage if pref_storage in {"reference", "physical_folder"} else None)
+                                        or "reference"
+                                    )
+                                    preview = build_playlist_preview(
+                                        resolved_root,
+                                        safe_name,
+                                        final_tracks,
+                                        len(final_tracks),
+                                        storage_mode=storage_mode,
+                                        include_m3u8=True,
+                                    )
+                                    proposal_id = uuid.uuid4().hex
+                                    ordered_ids = [str(t["track_id"]) for t in preview["tracks"]]
+                                    proposal = create_playlist_proposal(
+                                        conn,
+                                        proposal_id=proposal_id,
+                                        library_id=int(lib["id"]),
+                                        root_path=str(resolved_root),
+                                        playlist_name=preview["name"],
+                                        track_ids=ordered_ids,
+                                        destination_rel_path=preview["target_rel_path"],
+                                        operation_type=preview["operation_type"],
+                                        storage_mode=preview["storage_mode"],
+                                        include_m3u8=preview["include_m3u8"],
+                                        estimated_bytes=preview["estimated_bytes"],
+                                        copy_plan=preview["copy_plan"],
+                                        allow_replace=bool(preview.get("existing_playlist")),
+                                        existing_file_fingerprint=preview.get("existing_file_fingerprint"),
+                                        target_count=len(ordered_ids),
+                                    )
+                                    pending_approval = {
+                                        "proposal_id": proposal["proposal_id"],
+                                        "library_id": int(lib["id"]),
+                                        "playlist_name": preview["name"],
+                                        "track_ids": ordered_ids,
+                                        "destination": preview["target_rel_path"],
+                                        "storage_mode": preview["storage_mode"],
+                                        "operation_type": preview["operation_type"],
+                                        "existing_conflict": bool(preview.get("existing_playlist")),
+                                        "existing_count": len(existing_ids),
+                                        "newly_added_count": len(newly_added_ids),
+                                        "skipped_duplicates": skipped_duplicates,
+                                        "final_count": len(ordered_ids),
+                                    }
+                                    proposal_req = {
+                                        "name": preview["name"],
+                                        "track_ids": ordered_ids,
+                                        "target_count": len(ordered_ids),
+                                        "storage_mode": preview["storage_mode"],
+                                    }
+                                    execution_status = "awaiting_human_approval"
+                                    goal_satisfied = False
+                                    made_progress = True
+                                    result_count = len(newly_added_ids)
+                                    assistant_message = (
+                                        f"Prepared append to '{preview['name']}': "
+                                        f"{len(existing_ids)} existing + {len(newly_added_ids)} new = {len(ordered_ids)} total "
+                                        f"(skipped {len(skipped_duplicates)} duplicate(s); mode: {preview['storage_mode']}). "
+                                        f"Please approve to save."
+                                    )
+                                    step_outcome = assistant_message
+                    if pending_approval is None and execution_status != "completed":
+                        proposal_req = {
+                            "name": safe_name,
+                            "track_ids": candidate_ids,
+                            "target_count": len(candidate_ids),
+                            "storage_mode": params.get("storage_mode") or "reference",
+                        }
+                        execution_status = "awaiting_human_approval"
+                        goal_satisfied = False
+                        made_progress = True
+                        result_count = len(candidate_ids)
+                        assistant_message = f"Prepared addition of {result_count} track(s) to '{safe_name}' for approval."
+                        step_outcome = assistant_message
 
         elif not meta["is_implemented"]:
             execution_status = "planned_not_implemented"
@@ -1455,6 +1679,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
             "wm_current_playback": current_playback,
             "wm_pending_goal": pending_goal,
             "tracks": matched_tracks,
+            "online_candidates": online_candidates,
             "playlists": found_playlists,
             "playback_command": playback_cmd,
             "playlist_proposal_request": proposal_req,
@@ -1780,6 +2005,7 @@ def run_agent_command(
         "steps": [],
         "assistant_message": "",
         "tracks": [],
+        "online_candidates": [],
         "playlists": [],
         "playback_command": None,
         "playlist_proposal_request": None,
@@ -1860,6 +2086,7 @@ def run_agent_command(
         "model": provider.model,
         "assistant_message": final_gs["assistant_message"],
         "tracks": final_gs["tracks"],
+        "online_candidates": final_gs.get("online_candidates", []),
         "playlists": final_gs["playlists"],
         "playback_command": final_gs["playback_command"],
         "selected_track_ids": final_gs["selected_track_ids"],

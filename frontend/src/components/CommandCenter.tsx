@@ -556,6 +556,15 @@ export function CommandCenter({
                             {ap.playlist_name && (
                               <div className="muted" style={{ marginTop: 4 }}>
                                 <strong>Playlist:</strong> {ap.playlist_name} ({ap.track_ids?.length ?? 0} track(s), mode: {ap.storage_mode || "reference"})
+                                {ap.destination ? ` • Destination: ${ap.destination}` : ""}
+                              </div>
+                            )}
+                            {typeof ap.existing_count === "number" && (
+                              <div className="muted">
+                                <strong>Append Summary:</strong> {ap.existing_count} existing + {ap.newly_added_count ?? 0} new = {ap.final_count ?? ap.track_ids?.length ?? 0} total
+                                {ap.skipped_duplicates && ap.skipped_duplicates.length > 0
+                                  ? ` (skipped ${ap.skipped_duplicates.length} duplicate(s))`
+                                  : ""}
                               </div>
                             )}
                             {ap.existing_moods && (
@@ -650,6 +659,88 @@ export function CommandCenter({
                           </>
                         );
                       })()}
+                    </div>
+                  )}
+
+                  {res && res.online_candidates && res.online_candidates.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        marginTop: 10,
+                      }}
+                      data-testid="assistant-online-candidates"
+                    >
+                      {res.online_candidates.map((cand, idx) => (
+                        <div key={`${cand.mbid || cand.title}-${idx}`} className="list-item">
+                          <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
+                            {cand.artwork_url && (
+                              <img
+                                src={cand.artwork_url}
+                                alt={`${cand.title} cover`}
+                                style={{ width: 40, height: 40, borderRadius: 4, objectFit: "cover" }}
+                              />
+                            )}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 500 }}>
+                                {idx + 1}. {cand.title}
+                              </div>
+                              <div className="muted">
+                                {cand.artist}
+                                {cand.album ? ` • ${cand.album}` : ""}
+                                {cand.duration_sec ? ` • ${formatDuration(cand.duration_sec)}` : ""}
+                                {cand.mbid ? ` • ID: ${cand.mbid.slice(0, 8)}` : ""}
+                              </div>
+                              <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                <span className="status-pill" style={{ fontSize: 10, padding: "1px 6px" }}>
+                                  Source: {cand.source}
+                                </span>
+                                <span
+                                  className={`status-pill ${cand.local_track_id ? "ready" : ""}`}
+                                  style={{ fontSize: 10, padding: "1px 6px" }}
+                                >
+                                  {cand.local_track_id ? "Local Playable" : "Online Metadata Only"}
+                                </span>
+                                <span className="status-pill" style={{ fontSize: 10, padding: "1px 6px" }}>
+                                  {cand.authorized_download_url ? "Authorized Download Available" : "No Direct Download"}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="button-row" style={{ flexWrap: "wrap" }}>
+                            {cand.local_track_id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const localItem: TrackItem = {
+                                    track_id: cand.local_track_id!,
+                                    library_id: 0,
+                                    rel_path: "",
+                                    title: cand.title,
+                                    artist: cand.artist,
+                                    album: cand.album || "",
+                                    duration_sec: cand.duration_sec || 0,
+                                    fmt: "",
+                                    file_size: 0,
+                                    mtime_ns: 0,
+                                  };
+                                  onPlayTrack(localItem, [localItem]);
+                                }}
+                              >
+                                <Play size={13} />
+                                <span>Play Local</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSubmit(`Select ${cand.title} by ${cand.artist}`)}
+                            >
+                              Select
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
 

@@ -1095,9 +1095,25 @@ export function App() {
 
           {activeSection === "discover" && <DiscoverView rootPath={rootPath} />}
 
-          {activeSection === "inbox" && <InboxAndOrganizeView rootPath={rootPath} mode="inbox" />}
+          {activeSection === "inbox" && (
+            <InboxAndOrganizeView
+              rootPath={rootPath}
+              mode="inbox"
+              onLibraryUpdated={() => {
+                if (rootPath) void loadLibraryData(rootPath);
+              }}
+            />
+          )}
 
-          {activeSection === "unorganized" && <InboxAndOrganizeView rootPath={rootPath} mode="unorganized" />}
+          {activeSection === "unorganized" && (
+            <InboxAndOrganizeView
+              rootPath={rootPath}
+              mode="unorganized"
+              onLibraryUpdated={() => {
+                if (rootPath) void loadLibraryData(rootPath);
+              }}
+            />
+          )}
 
           {activeSection === "assistant" && (
             <CommandCenter
@@ -1192,6 +1208,7 @@ export function App() {
                     threadId: run.thread_id,
                     runId: run.run_id,
                     decision,
+                    ...(decision === "approve" && run.pending_approval?.existing_conflict ? { allowReplace: true } : {}),
                     modifiedMoods: options?.modifiedMoods,
                     modifiedLanguage: options?.modifiedLanguage,
                   })
