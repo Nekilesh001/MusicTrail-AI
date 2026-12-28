@@ -33,3 +33,11 @@
 - [ ] Run `"Find five relaxing songs for a late-night drive"` in **AI Assistant** -> verify recommendation cards show mood tags, confidence, reason, **Good match**, **Not a match**, and **Edit mood**.
 - [ ] Request playlist creation -> verify **Pending Approval** persists across app restart -> click **Approve** once and verify the playlist is created on disk.
 - [ ] Play a track, pause, and resume -> verify `recently_played` does not duplicate the resumed session.
+
+
+## Milestone B Manual Verification Checklist
+- [ ] **Voice**: Download/load local Faster-Whisper model, record English/Tamil voice command, edit transcription, and send to agent.
+- [ ] **Bulk**: Paste `Song Title - Artist Name` lines or attach `.csv`/`.txt`, verify per-item status (`found_local`, `awaiting_clarification`).
+- [ ] **Discover**: Search MusicBrainz for an artist/song, inspect Cover Art Archive artwork, related artists, and `Local Playable` vs `Online Metadata` badges.
+- [ ] **Music Inbox & Organization**: Import audio files or monitor a folder, preview organization by Mood/Artist, approve, and test **Undo**.
+- [ ] **Telegram (Optional)**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` in `.env`, send `/status`, `/pending`, `/approve <run_id>`.

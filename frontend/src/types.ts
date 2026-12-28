@@ -399,6 +399,55 @@ export interface MusicTrailAPI {
     threadId?: string;
     distinct?: boolean;
   }) => Promise<{ items: Array<{ track_id: string; title: string; artist: string; played_at: string }>; total_events: number }>;
+  pickAudioFiles?: () => Promise<string[]>;
+  createBulkBatch?: (args: {
+    threadId?: string;
+    rawText: string;
+    inputType?: "bulk_text" | "txt_import" | "csv_import";
+    rootPath?: string;
+  }) => Promise<{ batch: Record<string, unknown> }>;
+  listBulkBatches?: (threadId?: string) => Promise<{ batches: Array<Record<string, unknown>> }>;
+  processBulkBatch?: (args: { batchId: string; rootPath: string }) => Promise<{ batch: Record<string, unknown> }>;
+  updateBulkItem?: (args: { itemId: string; title?: string; artist?: string; status?: string }) => Promise<{ ok: boolean }>;
+  deleteBulkItem?: (itemId: string) => Promise<{ ok: boolean }>;
+  getVoiceStatus?: () => Promise<{
+    engine: string;
+    model_size: string;
+    estimated_size: string;
+    model_loaded: boolean;
+    model_cached: boolean;
+    downloading: boolean;
+    download_progress: number;
+    device: string;
+    compute_type: string;
+    supported_languages: string[];
+  }>;
+  downloadVoiceModel?: (modelSize?: string) => Promise<Record<string, unknown>>;
+  transcribeVoice?: (args: { audioBase64: string; language?: string }) => Promise<{ text: string; language: string }>;
+  discoverSearch?: (args: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    rootPath?: string;
+    limit?: number;
+  }) => Promise<{ items: Array<Record<string, unknown>>; ambiguous: boolean; requires_clarification: boolean }>;
+  discoverArtist?: (args: { name?: string; mbid?: string }) => Promise<Record<string, unknown>>;
+  listInbox?: (statusFilter?: string) => Promise<{ items: Array<Record<string, unknown>>; watch: { watching: boolean; watched_folder: string | null } }>;
+  importInboxFiles?: (args: { filePaths: string[]; rootPath?: string }) => Promise<{ imported: Array<Record<string, unknown>> }>;
+  startInboxWatch?: (folderPath: string) => Promise<{ watching: boolean; watched_folder: string | null }>;
+  stopInboxWatch?: () => Promise<{ watching: boolean; watched_folder: string | null }>;
+  registerExternalLink?: (args: { url: string; title?: string }) => Promise<Record<string, unknown>>;
+  previewOrganization?: (args: {
+    inboxId: string;
+    rootPath: string;
+    strategy?: string;
+    storageMode?: "reference" | "physical_folder";
+    customPlaylist?: string;
+  }) => Promise<Record<string, unknown>>;
+  applyOrganization?: (args: { opId: string; approved: boolean }) => Promise<Record<string, unknown>>;
+  undoOrganization?: (opId: string) => Promise<Record<string, unknown>>;
+  getOrganizationHistory?: () => Promise<{ history: Array<Record<string, unknown>> }>;
+  getTelegramStatus?: () => Promise<{ configured: boolean; token_configured: boolean; allowed_user_count: number }>;
   openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 

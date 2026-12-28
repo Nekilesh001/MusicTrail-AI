@@ -206,6 +206,52 @@ contextBridge.exposeInMainWorld("musictrail", {
   }) => ipcRenderer.invoke("musictrail:resumeAgentRun", args),
   getRecentlyPlayed: (args?: { threadId?: string; distinct?: boolean }) =>
     ipcRenderer.invoke("musictrail:getRecentlyPlayed", args),
+  pickAudioFiles: (): Promise<string[]> => ipcRenderer.invoke("musictrail:pickAudioFiles"),
+  createBulkBatch: (args: {
+    threadId?: string;
+    rawText: string;
+    inputType?: "bulk_text" | "txt_import" | "csv_import";
+    rootPath?: string;
+  }) => ipcRenderer.invoke("musictrail:createBulkBatch", args),
+  listBulkBatches: (threadId?: string) => ipcRenderer.invoke("musictrail:listBulkBatches", threadId),
+  processBulkBatch: (args: { batchId: string; rootPath: string }) =>
+    ipcRenderer.invoke("musictrail:processBulkBatch", args),
+  updateBulkItem: (args: { itemId: string; title?: string; artist?: string; status?: string }) =>
+    ipcRenderer.invoke("musictrail:updateBulkItem", args),
+  deleteBulkItem: (itemId: string) => ipcRenderer.invoke("musictrail:deleteBulkItem", itemId),
+  getVoiceStatus: () => ipcRenderer.invoke("musictrail:getVoiceStatus"),
+  downloadVoiceModel: (modelSize?: string) =>
+    ipcRenderer.invoke("musictrail:downloadVoiceModel", modelSize),
+  transcribeVoice: (args: { audioBase64: string; language?: string }) =>
+    ipcRenderer.invoke("musictrail:transcribeVoice", args),
+  discoverSearch: (args: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    rootPath?: string;
+    limit?: number;
+  }) => ipcRenderer.invoke("musictrail:discoverSearch", args),
+  discoverArtist: (args: { name?: string; mbid?: string }) =>
+    ipcRenderer.invoke("musictrail:discoverArtist", args),
+  listInbox: (statusFilter?: string) => ipcRenderer.invoke("musictrail:listInbox", statusFilter),
+  importInboxFiles: (args: { filePaths: string[]; rootPath?: string }) =>
+    ipcRenderer.invoke("musictrail:importInboxFiles", args),
+  startInboxWatch: (folderPath: string) => ipcRenderer.invoke("musictrail:startInboxWatch", folderPath),
+  stopInboxWatch: () => ipcRenderer.invoke("musictrail:stopInboxWatch"),
+  registerExternalLink: (args: { url: string; title?: string }) =>
+    ipcRenderer.invoke("musictrail:registerExternalLink", args),
+  previewOrganization: (args: {
+    inboxId: string;
+    rootPath: string;
+    strategy?: string;
+    storageMode?: "reference" | "physical_folder";
+    customPlaylist?: string;
+  }) => ipcRenderer.invoke("musictrail:previewOrganization", args),
+  applyOrganization: (args: { opId: string; approved: boolean }) =>
+    ipcRenderer.invoke("musictrail:applyOrganization", args),
+  undoOrganization: (opId: string) => ipcRenderer.invoke("musictrail:undoOrganization", opId),
+  getOrganizationHistory: () => ipcRenderer.invoke("musictrail:getOrganizationHistory"),
+  getTelegramStatus: () => ipcRenderer.invoke("musictrail:getTelegramStatus"),
   openPlaylistsFolder: (rootPath: string): Promise<boolean> =>
     ipcRenderer.invoke("musictrail:openPlaylistsFolder", rootPath),
 });

@@ -6,6 +6,7 @@ import {
   CommandCenter,
   type AssistantChatMessage,
 } from "./components/CommandCenter";
+import { DiscoverView, InboxAndOrganizeView } from "./components/DiscoverAndInboxViews";
 import { LibrarySelector } from "./components/LibrarySelector";
 import { PlaylistBuilder } from "./components/PlaylistBuilder";
 import { PlaylistPreviewModal } from "./components/PlaylistPreviewModal";
@@ -38,6 +39,9 @@ const SECTION_TITLES: Record<NavSection, string> = {
   albums: "Albums",
   recent: "Recently Added",
   playlists: "Playlists",
+  discover: "Discover",
+  inbox: "Music Inbox",
+  unorganized: "Unorganized",
   assistant: "AI Assistant",
   settings: "Settings",
 };
@@ -1070,6 +1074,12 @@ export function App() {
               </>
             ))}
 
+          {activeSection === "discover" && <DiscoverView rootPath={rootPath} />}
+
+          {activeSection === "inbox" && <InboxAndOrganizeView rootPath={rootPath} mode="inbox" />}
+
+          {activeSection === "unorganized" && <InboxAndOrganizeView rootPath={rootPath} mode="unorganized" />}
+
           {activeSection === "assistant" && (
             <CommandCenter
               backendReady={backendReady}
@@ -1101,6 +1111,11 @@ export function App() {
               conversations={conversations}
               activeThreadId={agentThreadId}
               pendingApprovals={pendingApprovals}
+              rootPath={rootPath}
+              onStop={() => {
+                commandSeq.current += 1;
+                setAiSubmitting(false);
+              }}
               onNewConversation={() => {
                 void window.musictrail
                   .createConversation?.("New Conversation")
@@ -1128,6 +1143,7 @@ export function App() {
                   .catch(() => { });
               }}
               onResumeApproval={(run, decision) => {
+                setAiError(null);
                 void window.musictrail
                   .resumeAgentRun?.({
                     threadId: run.thread_id,
@@ -1135,14 +1151,21 @@ export function App() {
                     decision,
                   })
                   .then((res) => {
-                    setAiMessages((prev) => [
-                      ...prev,
-                      { id: `resume-${Date.now()}`, role: "assistant", text: res.assistant_message },
-                    ]);
+                    if (res.execution_status === "failed") {
+                      setAiError(res.assistant_message);
+                    } else {
+                      setAiMessages((prev) => [
+                        ...prev,
+                        { id: `resume-${Date.now()}`, role: "assistant", text: res.assistant_message },
+                      ]);
+                    }
                     void refreshConversationsAndApprovals();
                     if (rootPath) void loadLibraryData(rootPath);
                   })
-                  .catch(() => { });
+                  .catch((err) => {
+                    setAiError(err instanceof Error ? err.message : "Approval resumption failed.");
+                    void refreshConversationsAndApprovals();
+                  });
               }}
               onTrackFeedback={(track, feedbackType) => {
                 void window.musictrail

@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Milestone B (Voice, Bulk Input, Online Discovery, Music Inbox, Intelligent Organization & Optional Telegram Bot):**
+  - **Milestone A Review Corrections:** Multi-step autonomous chaining (`search_by_mood`/`search_local_tracks` -> `create_playlist`), agent `storage_mode` support (`reference` & `physical_folder`), hardened `resume_agent_run` & `apply_proposal_node` (validating thread/run match, expiry, storage mode, exact track order, destination, source availability, and `execution_receipts` idempotency), and visible frontend approval errors.
+  - **Unified & Bulk Input (`backend/app/bulk_service.py`):** Unified composer in `CommandCenter.tsx` (text, microphone, `.txt`/`.csv` attachment, bulk paste, Send, Stop) with deduplication, persistent `bulk_batches` / `bulk_batch_items` (Migration v4), and per-item status tracking.
+  - **Local Voice Assistant (`backend/app/voice_service.py`):** Local Faster-Whisper transcription supporting English, Tamil, and mixed Tamil/English, CUDA/CPU `int8` fallback, explicit model download/status, and editable transcription before sending.
+  - **Online Discovery (`backend/app/discovery_service.py`):** Rate-limited, SQLite-cached MusicBrainz, ListenBrainz, and Cover Art Archive client distinguishing `local_playable` vs `online_metadata`, artist details, related artists, and ambiguity handling.
+  - **Music Inbox & Watchdog (`backend/app/inbox_service.py`):** Explicit folder monitoring via `watchdog`, write-completion stabilization, temp-file filtering, SHA-256 duplicate detection, native multi-file import, and Audio.com external link registration.
+  - **Intelligent Organization (`backend/app/organization_service.py`):** 12-step organization proposal (Language, Artist, Album, Genre, Mood, Activity, Custom playlist) with detailed preview, human approval, original-file preservation, and `undo_organization`.
+  - **Optional Telegram Bot (`backend/app/telegram_service.py`):** Authorized-user-ID restricted Bot API remote control (`/status`, `/pending`, `/search`, `/approve`, `/reject`, natural-language commands).
+  - **Tests & UI:** Added `Discover`, `Music Inbox`, and `Unorganized` views, `backend/tests/test_milestone_b_part1.py`, `backend/tests/test_milestone_b.py`, and Vitest coverage in `frontend/src/App.test.tsx`.
+
+### Added (Earlier)
 - **Milestone A (Music Intelligence, Persistent Memory, HITL & Autonomous Execution):**
   - Added `backend/app/music_intelligence/` (`audio_features.py`, `metadata.py`, `mood_classifier.py`, `recommendation.py`, `analysis_service.py`, `schemas.py`) using Librosa, SoundFile, NumPy, SciPy, and Mutagen for background audio descriptor extraction, representative-segment sampling, file-change caching, hybrid mood/activity classification, optional opt-in batch LLM enrichment, and constraint-aware recommendation.
   - Added versioned SQLite migrations (v1–v3) in `backend/app/database.py` (`track_audio_features`, `track_moods`, `track_activities`, `recommendation_feedback`, `user_preferences`, `conversations`, `agent_runs`, `execution_receipts`) and upsert-based rescanning to preserve cached features and human mood labels.

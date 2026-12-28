@@ -43,3 +43,8 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
 ## Milestone A Additions
 - **Music Intelligence Engine (`backend/app/music_intelligence/`)**: Local audio descriptor extraction, hybrid mood/activity classification, constraint-aware recommendation, and background analysis service. See [MUSIC_INTELLIGENCE.md](MUSIC_INTELLIGENCE.md).
 - **Database Migrations v2 & v3 (`backend/app/database.py`)**: Added `track_audio_features`, `track_moods`, `track_activities`, `recommendation_feedback`, `user_preferences`, `conversations`, `agent_runs`, and `execution_receipts`.
+
+
+## Milestone B Architecture
+- **Migration v4 (`backend/app/database.py`)**: `bulk_batches`, `bulk_batch_items`, `inbox_items`, `organization_history`, and `metadata_cache`.
+- **Services**: `bulk_service.py`, `voice_service.py` (Faster-Whisper), `discovery_service.py` (MusicBrainz/ListenBrainz/Cover Art Archive), `inbox_service.py` (`watchdog`), `organization_service.py`, and `telegram_service.py`.

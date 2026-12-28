@@ -785,6 +785,200 @@ function registerIpcHandlers(): void {
     return callBackend("GET", `/api/agent/recently-played?${params.toString()}`);
   });
 
+  ipcMain.handle("musictrail:pickAudioFiles", async (event) => {
+    validateSender(event);
+    const res = await dialog.showOpenDialog({
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "Audio Files", extensions: ["mp3", "flac", "wav", "ogg", "opus"] }],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle("musictrail:createBulkBatch", async (event, args: unknown) => {
+    validateSender(event);
+    const { threadId, rawText, inputType, rootPath } = (args || {}) as {
+      threadId?: unknown;
+      rawText?: unknown;
+      inputType?: unknown;
+      rootPath?: unknown;
+    };
+    const authorizedRoot = typeof rootPath === "string" && rootPath.trim() ? requireAuthorizedRoot(rootPath) : undefined;
+    return callBackend("POST", "/api/bulk/batches", {
+      thread_id: typeof threadId === "string" && threadId.trim() ? threadId.trim() : "default",
+      raw_text: typeof rawText === "string" ? rawText : "",
+      input_type: inputType === "txt_import" || inputType === "csv_import" ? inputType : "bulk_text",
+      root_path: authorizedRoot,
+    });
+  });
+
+  ipcMain.handle("musictrail:listBulkBatches", async (event, threadId?: unknown) => {
+    validateSender(event);
+    const qs = typeof threadId === "string" && threadId.trim() ? `?thread_id=${encodeURIComponent(threadId.trim())}` : "";
+    return callBackend("GET", `/api/bulk/batches${qs}`);
+  });
+
+  ipcMain.handle("musictrail:processBulkBatch", async (event, args: unknown) => {
+    validateSender(event);
+    const { batchId, rootPath } = (args || {}) as { batchId?: unknown; rootPath?: unknown };
+    const authorized = requireAuthorizedRoot(rootPath);
+    if (typeof batchId !== "string" || !batchId.trim()) throw new Error("Invalid batchId.");
+    return callBackend("POST", `/api/bulk/batches/${encodeURIComponent(batchId.trim())}/process?root_path=${encodeURIComponent(authorized)}`, {});
+  });
+
+  ipcMain.handle("musictrail:updateBulkItem", async (event, args: unknown) => {
+    validateSender(event);
+    const { itemId, title, artist, status } = (args || {}) as {
+      itemId?: unknown;
+      title?: unknown;
+      artist?: unknown;
+      status?: unknown;
+    };
+    if (typeof itemId !== "string" || !itemId.trim()) throw new Error("Invalid itemId.");
+    return callBackend("PATCH", `/api/bulk/items/${encodeURIComponent(itemId.trim())}`, {
+      title: typeof title === "string" ? title : undefined,
+      artist: typeof artist === "string" ? artist : undefined,
+      status: typeof status === "string" ? status : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:deleteBulkItem", async (event, itemId: unknown) => {
+    validateSender(event);
+    if (typeof itemId !== "string" || !itemId.trim()) throw new Error("Invalid itemId.");
+    return callBackend("DELETE", `/api/bulk/items/${encodeURIComponent(itemId.trim())}`);
+  });
+
+  ipcMain.handle("musictrail:getVoiceStatus", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/voice/status");
+  });
+
+  ipcMain.handle("musictrail:downloadVoiceModel", async (event, modelSize?: unknown) => {
+    validateSender(event);
+    return callBackend("POST", "/api/voice/download-model", {
+      model_size: typeof modelSize === "string" ? modelSize : "small",
+    });
+  });
+
+  ipcMain.handle("musictrail:transcribeVoice", async (event, args: unknown) => {
+    validateSender(event);
+    const { audioBase64, language } = (args || {}) as { audioBase64?: unknown; language?: unknown };
+    if (typeof audioBase64 !== "string" || !audioBase64) throw new Error("Invalid audio payload.");
+    return callBackend("POST", "/api/voice/transcribe", {
+      audio_base64: audioBase64,
+      language: typeof language === "string" ? language : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:discoverSearch", async (event, args: unknown) => {
+    validateSender(event);
+    const { title, artist, album, rootPath, limit } = (args || {}) as {
+      title?: unknown;
+      artist?: unknown;
+      album?: unknown;
+      rootPath?: unknown;
+      limit?: unknown;
+    };
+    const params = new URLSearchParams();
+    if (typeof title === "string" && title.trim()) params.set("title", title.trim());
+    if (typeof artist === "string" && artist.trim()) params.set("artist", artist.trim());
+    if (typeof album === "string" && album.trim()) params.set("album", album.trim());
+    if (typeof rootPath === "string" && rootPath.trim()) params.set("root_path", requireAuthorizedRoot(rootPath));
+    if (typeof limit === "number") params.set("limit", String(limit));
+    return callBackend("GET", `/api/discover/search?${params.toString()}`);
+  });
+
+  ipcMain.handle("musictrail:discoverArtist", async (event, args: unknown) => {
+    validateSender(event);
+    const { name, mbid } = (args || {}) as { name?: unknown; mbid?: unknown };
+    const params = new URLSearchParams();
+    if (typeof name === "string" && name.trim()) params.set("name", name.trim());
+    if (typeof mbid === "string" && mbid.trim()) params.set("mbid", mbid.trim());
+    return callBackend("GET", `/api/discover/artist?${params.toString()}`);
+  });
+
+  ipcMain.handle("musictrail:listInbox", async (event, statusFilter?: unknown) => {
+    validateSender(event);
+    const qs = typeof statusFilter === "string" && statusFilter.trim() ? `?status=${encodeURIComponent(statusFilter.trim())}` : "";
+    return callBackend("GET", `/api/inbox${qs}`);
+  });
+
+  ipcMain.handle("musictrail:importInboxFiles", async (event, args: unknown) => {
+    validateSender(event);
+    const { filePaths, rootPath } = (args || {}) as { filePaths?: unknown; rootPath?: unknown };
+    if (!Array.isArray(filePaths) || filePaths.length === 0) throw new Error("No files provided.");
+    const authorizedRoot = typeof rootPath === "string" && rootPath.trim() ? requireAuthorizedRoot(rootPath) : undefined;
+    return callBackend("POST", "/api/inbox/import", {
+      file_paths: filePaths.filter((p): p is string => typeof p === "string"),
+      root_path: authorizedRoot,
+    });
+  });
+
+  ipcMain.handle("musictrail:startInboxWatch", async (event, folderPath: unknown) => {
+    validateSender(event);
+    const authorized = requireAuthorizedRoot(folderPath);
+    return callBackend("POST", "/api/inbox/watch/start", { folder_path: authorized });
+  });
+
+  ipcMain.handle("musictrail:stopInboxWatch", async (event) => {
+    validateSender(event);
+    return callBackend("POST", "/api/inbox/watch/stop", {});
+  });
+
+  ipcMain.handle("musictrail:registerExternalLink", async (event, args: unknown) => {
+    validateSender(event);
+    const { url, title } = (args || {}) as { url?: unknown; title?: unknown };
+    if (typeof url !== "string" || !url.trim()) throw new Error("Invalid URL.");
+    return callBackend("POST", "/api/inbox/external-link", {
+      url: url.trim(),
+      title: typeof title === "string" ? title : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:previewOrganization", async (event, args: unknown) => {
+    validateSender(event);
+    const { inboxId, rootPath, strategy, storageMode, customPlaylist } = (args || {}) as {
+      inboxId?: unknown;
+      rootPath?: unknown;
+      strategy?: unknown;
+      storageMode?: unknown;
+      customPlaylist?: unknown;
+    };
+    const authorized = requireAuthorizedRoot(rootPath);
+    if (typeof inboxId !== "string" || !inboxId.trim()) throw new Error("Invalid inboxId.");
+    return callBackend("POST", "/api/organize/preview", {
+      inbox_id: inboxId.trim(),
+      root_path: authorized,
+      strategy: typeof strategy === "string" ? strategy : "artist",
+      storage_mode: storageMode === "physical_folder" ? "physical_folder" : "reference",
+      custom_playlist: typeof customPlaylist === "string" ? customPlaylist : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:applyOrganization", async (event, args: unknown) => {
+    validateSender(event);
+    const { opId, approved } = (args || {}) as { opId?: unknown; approved?: unknown };
+    if (typeof opId !== "string" || !opId.trim() || typeof approved !== "boolean") {
+      throw new Error("Invalid organization approval.");
+    }
+    return callBackend("POST", "/api/organize/apply", { op_id: opId.trim(), approved });
+  });
+
+  ipcMain.handle("musictrail:undoOrganization", async (event, opId: unknown) => {
+    validateSender(event);
+    if (typeof opId !== "string" || !opId.trim()) throw new Error("Invalid opId.");
+    return callBackend("POST", "/api/organize/undo", { op_id: opId.trim() });
+  });
+
+  ipcMain.handle("musictrail:getOrganizationHistory", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/organize/history");
+  });
+
+  ipcMain.handle("musictrail:getTelegramStatus", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/telegram/status");
+  });
+
   ipcMain.handle(
     "musictrail:openPlaylistsFolder",
     async (event, rootPath: unknown) => {

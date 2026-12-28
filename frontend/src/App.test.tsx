@@ -607,4 +607,55 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
       })
     );
   });
+
+  it("renders Discover, Music Inbox, Unorganized, and Bulk Input views", async () => {
+    const api = createMockApi(false);
+    api.discoverSearch = vi.fn().mockResolvedValue({
+      items: [
+        {
+          mbid: "mb-1",
+          title: "One",
+          artist: "Artist A",
+          album: "Album A",
+          availability_status: "local_playable",
+          external_url: "https://musicbrainz.org/recording/mb-1",
+        },
+      ],
+      ambiguous: false,
+      requires_clarification: false,
+    });
+    api.listInbox = vi.fn().mockResolvedValue({ items: [], watch: { watching: false, watched_folder: null } });
+    api.getOrganizationHistory = vi.fn().mockResolvedValue({ history: [] });
+    api.createBulkBatch = vi.fn().mockResolvedValue({
+      batch: {
+        batch_id: "b1",
+        items: [{ item_id: "i1", title: "One", artist: "Artist A", status: "found_local" }],
+      },
+    });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Discover"));
+    expect(screen.getByTestId("discover-view")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Song title..."), { target: { value: "One" } });
+    fireEvent.click(screen.getByText("Search Metadata"));
+    await waitFor(() => expect(api.discoverSearch).toHaveBeenCalled());
+    expect(screen.getByText("Local Playable")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Music Inbox"));
+    expect(screen.getByTestId("music-inbox-view")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Unorganized"));
+    expect(screen.getByTestId("unorganized-view")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("AI Assistant"));
+    fireEvent.click(screen.getByLabelText("Bulk input"));
+    expect(screen.getByTestId("bulk-input-panel")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Bulk song requests"), { target: { value: "One - Artist A" } });
+    fireEvent.click(screen.getByText("Process Bulk Batch"));
+    await waitFor(() => expect(api.createBulkBatch).toHaveBeenCalled());
+    expect(screen.getByText("found_local")).toBeInTheDocument();
+  });
 });

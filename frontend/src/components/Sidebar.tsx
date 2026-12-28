@@ -1,7 +1,10 @@
 import {
   Clock,
+  Compass,
   Disc,
+  FolderInput,
   Home,
+  Inbox,
   Library,
   ListMusic,
   Mic2,
@@ -17,6 +20,9 @@ export type NavSection =
   | "albums"
   | "recent"
   | "playlists"
+  | "discover"
+  | "inbox"
+  | "unorganized"
   | "assistant"
   | "settings";
 
@@ -39,6 +45,9 @@ const NAV_ITEMS: Array<{
   { id: "albums", label: "Albums", icon: Disc },
   { id: "recent", label: "Recently Added", icon: Clock },
   { id: "playlists", label: "Playlists", icon: ListMusic },
+  { id: "discover", label: "Discover", icon: Compass },
+  { id: "inbox", label: "Music Inbox", icon: Inbox },
+  { id: "unorganized", label: "Unorganized", icon: FolderInput },
   { id: "assistant", label: "AI Assistant", icon: Sparkles, ai: true },
   { id: "settings", label: "Settings", icon: Settings },
 ];

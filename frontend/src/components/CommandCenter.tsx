@@ -1,12 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  FileText,
+  ListChecks,
   ListPlus,
   MessageSquarePlus,
+  Mic,
   Play,
   Sparkles,
+  Square,
   Tag,
   ThumbsDown,
   ThumbsUp,
@@ -67,6 +71,8 @@ interface CommandCenterProps {
     contextMood?: string
   ) => void;
   onEditTrackMoods?: (track: TrackItem, moods: string[]) => void;
+  rootPath?: string;
+  onStop?: () => void;
 }
 
 export function CommandCenter({
@@ -95,10 +101,88 @@ export function CommandCenter({
   onResumeApproval,
   onTrackFeedback,
   onEditTrackMoods,
+  rootPath = "",
+  onStop,
 }: CommandCenterProps) {
   const [expandedActivityIds, setExpandedActivityIds] = useState<Set<string>>(
     new Set()
   );
+  const [recording, setRecording] = useState(false);
+  const [voiceLang, setVoiceLang] = useState("auto");
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [showBulkPanel, setShowBulkPanel] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [bulkBatch, setBulkBatch] = useState<Record<string, unknown> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<BlobPart[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const startVoiceRecording = async () => {
+    setVoiceNote(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceNote("Microphone capture is unavailable in this environment.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const buf = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        const b64 = btoa(binary);
+        try {
+          const res = await window.musictrail.transcribeVoice?.({ audioBase64: b64, language: voiceLang });
+          if (res?.text) {
+            onCommandChange(res.text);
+            setVoiceNote(`Transcribed (${res.language}) — review or edit before sending.`);
+          }
+        } catch (err) {
+          setVoiceNote(err instanceof Error ? err.message : "Local transcription failed.");
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setVoiceNote("Microphone permission denied or unavailable.");
+    }
+  };
+
+  const stopVoiceRecording = (cancel = false) => {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    if (cancel) {
+      rec.onstop = null;
+      rec.stream.getTracks().forEach((t) => t.stop());
+      setVoiceNote("Recording cancelled.");
+    }
+    rec.stop();
+    mediaRecorderRef.current = null;
+    setRecording(false);
+  };
+
+  const handleBulkSubmit = async (raw: string, inputType: "bulk_text" | "txt_import" | "csv_import") => {
+    if (!raw.trim()) return;
+    try {
+      const res = await window.musictrail.createBulkBatch?.({
+        threadId: activeThreadId,
+        rawText: raw,
+        inputType,
+        rootPath: rootPath || undefined,
+      });
+      if (res?.batch) setBulkBatch(res.batch);
+    } catch (err) {
+      setVoiceNote(err instanceof Error ? err.message : "Bulk import failed.");
+    }
+  };
 
   const toggleActivity = (id: string) => {
     setExpandedActivityIds((prev) => {
@@ -518,8 +602,67 @@ export function CommandCenter({
             {error}
           </div>
         )}
+        {voiceNote && (
+          <div className="banner" style={{ margin: 0 }} role="status">
+            {voiceNote}
+          </div>
+        )}
 
-        <div className="filters-row" style={{ padding: 0, borderBottom: "none" }}>
+        {showBulkPanel && (
+          <div className="banner" style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="bulk-input-panel">
+            <strong>Bulk Song Requests (Song Title - Artist Name, one per line)</strong>
+            <textarea
+              rows={4}
+              aria-label="Bulk song requests"
+              placeholder={"Munbe Vaa - A. R. Rahman\n505 - Arctic Monkeys"}
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+            />
+            <div className="button-row">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void handleBulkSubmit(bulkText, "bulk_text")}
+              >
+                Process Bulk Batch
+              </button>
+              <button type="button" onClick={() => setShowBulkPanel(false)}>
+                Close
+              </button>
+            </div>
+            {bulkBatch && Array.isArray(bulkBatch.items) && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {(bulkBatch.items as Array<Record<string, unknown>>).map((bi) => (
+                  <div key={String(bi.item_id)} className="list-item">
+                    <span>
+                      {String(bi.title)} {bi.artist ? `— ${String(bi.artist)}` : ""}
+                    </span>
+                    <span className="status-pill">{String(bi.status)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="filters-row" style={{ padding: 0, borderBottom: "none", flexWrap: "wrap" }}>
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept=".txt,.csv"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const isCsv = file.name.toLowerCase().endsWith(".csv");
+              void file.text().then((txt) => {
+                setShowBulkPanel(true);
+                setBulkText(txt);
+                return handleBulkSubmit(txt, isCsv ? "csv_import" : "txt_import");
+              });
+              e.target.value = "";
+            }}
+          />
           <input
             type="text"
             aria-label="AI Command Input"
@@ -533,6 +676,36 @@ export function CommandCenter({
               }
             }}
           />
+          <select
+            aria-label="Voice language"
+            value={voiceLang}
+            onChange={(e) => setVoiceLang(e.target.value)}
+            style={{ maxWidth: 140 }}
+          >
+            <option value="auto">Auto (EN/TA)</option>
+            <option value="en">English</option>
+            <option value="ta">Tamil</option>
+          </select>
+          {!recording ? (
+            <button type="button" title="Start voice recording" aria-label="Voice input" onClick={() => void startVoiceRecording()}>
+              <Mic size={14} />
+            </button>
+          ) : (
+            <>
+              <button type="button" className="primary" onClick={() => stopVoiceRecording(false)}>
+                Stop Rec
+              </button>
+              <button type="button" onClick={() => stopVoiceRecording(true)}>
+                Cancel Rec
+              </button>
+            </>
+          )}
+          <button type="button" title="Attach TXT/CSV" aria-label="Attach bulk file" onClick={() => fileInputRef.current?.click()}>
+            <FileText size={14} />
+          </button>
+          <button type="button" title="Bulk song requests" aria-label="Bulk input" onClick={() => setShowBulkPanel((v) => !v)}>
+            <ListChecks size={14} />
+          </button>
           <button
             className="ai-btn"
             disabled={!backendReady || !command.trim() || submitting}
@@ -540,6 +713,12 @@ export function CommandCenter({
           >
             {submitting ? "Running..." : "Send"}
           </button>
+          {submitting && onStop && (
+            <button type="button" onClick={onStop}>
+              <Square size={13} />
+              <span>Stop</span>
+            </button>
+          )}
           <button
             disabled={submitting && !command && messages.length === 0 && !error}
             onClick={onClear}
