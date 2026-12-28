@@ -837,4 +837,97 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     );
     expect(screen.getByText("Resolved")).toBeInTheDocument();
   });
+
+  it("displays recommendation relevance score separately from classification confidence and shows analysis stats controls", async () => {
+    const api = createMockApi(true);
+    api.getAnalysisStats = vi.fn().mockResolvedValue({
+      total_tracks: 12,
+      locally_analyzed: 10,
+      cloud_enriched: 4,
+      unknown_language: 2,
+      failed_tracks: 1,
+      remaining_tracks: 2,
+    });
+    api.startAnalysis = vi.fn().mockResolvedValue({
+      status: "running",
+      total: 12,
+      completed: 0,
+      pending: 12,
+      failed: 0,
+      current_track: null,
+      last_error: null,
+      mode: "enrich_missing",
+    });
+    api.runAgentCommand = vi.fn().mockResolvedValue({
+      thread_id: "t-rel",
+      run_id: "run-rel",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Found 1 matching track.",
+      tracks: [
+        {
+          ...sampleTracks[0],
+          score: 0.87,
+          confidence: 0.62,
+          moods: ["Relaxing"],
+          reason: "Mood match: Relaxing",
+        },
+      ],
+      playlists: [],
+      playback_command: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      clarification_options: [],
+      clarification_actions: [],
+      activity: {
+        user_intent: "Find relaxing songs",
+        selected_action: "search_by_mood",
+        parameters: { mood: "Relaxing" },
+        goal_description: "Find relaxing songs",
+        target_count: 1,
+        explanation: "Searching mood profiles.",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "completed",
+        iterations: 1,
+        steps: [],
+        observations: [],
+        requested_count: 1,
+        matched_count: 1,
+        remaining_count: 0,
+        goal_satisfied: true,
+      },
+    });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("AI Assistant"));
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Find relaxing songs" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    await waitFor(() => expect(screen.getByText(/Relevance 0\.87/)).toBeInTheDocument());
+    expect(screen.getByText(/Class\. conf\. 62%/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Settings"));
+    await waitFor(() => expect(screen.getByTestId("analysis-stats")).toBeInTheDocument());
+    expect(screen.getByTestId("analysis-stats")).toHaveTextContent("Total: 12 · Local: 10 · Cloud: 4");
+    fireEvent.click(screen.getByRole("button", { name: "Enrich Missing Info" }));
+    await waitFor(() =>
+      expect(api.startAnalysis).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rootPath: "D:\\TempMusic",
+          mode: "enrich_missing",
+        })
+      )
+    );
+    expect(screen.getByRole("button", { name: "Force Full Reanalysis" })).toBeInTheDocument();
+  });
 });
