@@ -20,6 +20,7 @@ ProviderName = Literal["groq", "nvidia"]
 
 ActionName = Literal[
     "search_local_tracks",
+    "search_by_mood",
     "list_playlists",
     "create_playlist",
     "play_track",
@@ -44,6 +45,7 @@ ActionName = Literal[
 IMPLEMENTED_ACTIONS: frozenset[str] = frozenset(
     {
         "search_local_tracks",
+        "search_by_mood",
         "list_playlists",
         "create_playlist",
         "play_track",
@@ -289,8 +291,26 @@ class SelectRankedTracksParams(BaseModel):
         return _strip_non_empty(v)
 
 
+class SearchByMoodParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mood: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    activity: StrictStr | None = Field(default=None, min_length=1, max_length=100)
+    artist: StrictStr | None = Field(default=None, min_length=1, max_length=120)
+    language: StrictStr | None = Field(default=None, min_length=1, max_length=60)
+    excluded_artists: list[StrictStr] = Field(default_factory=list, max_length=20)
+    preferred_genres: list[StrictStr] = Field(default_factory=list, max_length=20)
+    limit: StrictInt | None = Field(default=None, ge=1, le=100)
+
+    @field_validator("mood", "activity", "artist", "language")
+    @classmethod
+    def check_text_fields(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
 ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "search_local_tracks": SearchLocalTracksParams,
+    "search_by_mood": SearchByMoodParams,
     "list_playlists": ListPlaylistsParams,
     "create_playlist": CreatePlaylistParams,
     "play_track": PlayTrackParams,

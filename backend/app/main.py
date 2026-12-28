@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .agent_runner import acknowledge_playback, run_agent_command
+from .agent_runner import acknowledge_playback, resume_agent_run, run_agent_command
 from .config import Settings, get_settings
 from .llm.provider_factory import (
     create_provider,
@@ -25,21 +25,40 @@ from .llm.provider_factory import (
     get_llm_status,
 )
 from .llm.schemas import LLMError, LLMRateLimitError, compute_action_metadata
+from .music_intelligence import (
+    ACTIVITY_TAGS,
+    MOOD_CATEGORIES,
+    MusicAnalysisService,
+)
+from .music_intelligence.schemas import TrackClassificationUpdate
 from .database import (
+    add_user_preference,
     create_playlist_proposal,
+    delete_conversation,
+    get_active_conversation,
     get_connection,
     get_library_by_root,
     get_playlist_proposal,
     get_preferences,
+    get_track_classifications,
     get_track_with_library,
     get_tracks_by_ids,
     init_db,
     list_artists,
+    list_conversations,
+    list_pending_approval_runs,
     list_playlists,
+    list_user_preferences,
+    load_agent_thread_state,
     query_tracks,
+    record_recommendation_feedback,
+    rename_conversation,
     replace_library_tracks,
+    reset_learned_preferences,
+    set_human_track_moods,
     set_preference,
     update_playlist_proposal_status,
+    upsert_conversation,
     upsert_library,
     upsert_playlist,
 )
@@ -112,6 +131,44 @@ class PlaybackAckRequest(BaseModel):
     status: Literal["playing", "paused", "failed"]
     track: dict[str, Any] | None = Field(default=None)
     error: str | None = Field(default=None, max_length=300)
+    playback_session_id: str | None = Field(default=None, max_length=100)
+    is_resume: bool = Field(default=False)
+
+
+class AnalysisStartRequest(BaseModel):
+    root_path: str = Field(..., min_length=1)
+    mode: Literal["all", "new", "track"] = "all"
+    track_id: str | None = Field(default=None)
+    cloud_enrichment: bool = Field(default=False)
+
+
+class TrackFeedbackRequest(BaseModel):
+    track_id: str = Field(..., min_length=1)
+    feedback_type: Literal["good_match", "not_a_match", "like", "dislike", "exclude_mood"]
+    context_mood: str | None = Field(default=None, max_length=100)
+    context_activity: str | None = Field(default=None, max_length=100)
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class UserPreferenceRequest(BaseModel):
+    pref_type: Literal["preferred_artist", "excluded_artist"]
+    value: str = Field(..., min_length=1, max_length=150)
+
+
+class ConversationCreateRequest(BaseModel):
+    title: str = Field(default="New Conversation", min_length=1, max_length=120)
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+
+class AgentResumeRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=100)
+    run_id: str = Field(..., min_length=1, max_length=100)
+    decision: Literal["approve", "reject", "modify", "cancel", "alternatives"]
+    allow_replace: bool = Field(default=False)
+    rejected_track_ids: list[str] = Field(default_factory=list)
 
 
 class LLMPreferencesRequest(BaseModel):
@@ -142,6 +199,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="MusicTrail AI Backend", version="0.1.1")
     app.state.settings = cfg
+    analysis_service = MusicAnalysisService(cfg.db_path)
+    app.state.analysis_service = analysis_service
 
     def require_auth(
         x_auth_token: str | None = Header(default=None, alias="X-Auth-Token"),
@@ -330,9 +389,176 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status=payload.status,
                 track=payload.track,
                 error=payload.error,
+                playback_session_id=payload.playback_session_id,
+                is_resume=payload.is_resume,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/agent/resume", dependencies=[Depends(require_auth)])
+    def agent_resume(payload: AgentResumeRequest) -> dict[str, Any]:
+        try:
+            return resume_agent_run(
+                db_path=cfg.db_path,
+                provider=None,
+                thread_id=payload.thread_id,
+                run_id=payload.run_id,
+                decision=payload.decision,
+                allow_replace=payload.allow_replace,
+                rejected_track_ids=payload.rejected_track_ids,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/agent/pending-approvals", dependencies=[Depends(require_auth)])
+    def agent_pending_approvals() -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            return {"pending": list_pending_approval_runs(conn)}
+
+    @app.get("/api/agent/recently-played", dependencies=[Depends(require_auth)])
+    def agent_recently_played(
+        thread_id: str = Query(default="default"),
+        distinct: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            raw = load_agent_thread_state(conn, thread_id) or {}
+        events = list(raw.get("recently_played", []))
+        if not distinct:
+            return {"items": list(reversed(events)), "total_events": len(events)}
+        seen: set[str] = set()
+        unique_items: list[dict[str, Any]] = []
+        for item in reversed(events):
+            tid = str(item.get("track_id") or "")
+            if tid and tid not in seen:
+                seen.add(tid)
+                unique_items.append(item)
+        return {"items": unique_items, "total_events": len(events)}
+
+    @app.get("/api/conversations", dependencies=[Depends(require_auth)])
+    def conversations_list() -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            items = list_conversations(conn)
+            active = get_active_conversation(conn)
+            if not active and not items:
+                upsert_conversation(conn, thread_id="default", title="MusicTrail Session", set_active=True)
+                items = list_conversations(conn)
+                active = get_active_conversation(conn)
+        return {"conversations": items, "active": active}
+
+    @app.post("/api/conversations", dependencies=[Depends(require_auth)])
+    def conversations_create(payload: ConversationCreateRequest) -> dict[str, Any]:
+        tid = f"conv-{uuid.uuid4().hex[:10]}"
+        with get_connection(cfg.db_path) as conn:
+            conv = upsert_conversation(conn, thread_id=tid, title=payload.title.strip(), set_active=True)
+        return {"conversation": conv}
+
+    @app.post("/api/conversations/{thread_id}/activate", dependencies=[Depends(require_auth)])
+    def conversations_activate(thread_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            conv = upsert_conversation(conn, thread_id=thread_id, title="Resumed Conversation", set_active=True)
+        return {"conversation": conv}
+
+    @app.patch("/api/conversations/{thread_id}", dependencies=[Depends(require_auth)])
+    def conversations_rename(thread_id: str, payload: ConversationRenameRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            rename_conversation(conn, thread_id, payload.title.strip())
+        return {"ok": True}
+
+    @app.delete("/api/conversations/{thread_id}", dependencies=[Depends(require_auth)])
+    def conversations_delete(thread_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            delete_conversation(conn, thread_id)
+        return {"ok": True}
+
+    @app.get("/api/conversations/{thread_id}/state", dependencies=[Depends(require_auth)])
+    def conversations_state(thread_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            state = load_agent_thread_state(conn, thread_id) or {}
+            pending = [r for r in list_pending_approval_runs(conn) if r["thread_id"] == thread_id]
+        return {"thread_id": thread_id, "state": state, "pending_approvals": pending}
+
+    @app.post("/api/analysis/start", dependencies=[Depends(require_auth)])
+    def analysis_start(payload: AnalysisStartRequest) -> dict[str, Any]:
+        resolved_root = str(Path(payload.root_path).resolve())
+        with get_connection(cfg.db_path) as conn:
+            lib = get_library_by_root(conn, resolved_root)
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library root is not scanned.")
+            lib_id = int(lib["id"])
+        provider_obj = None
+        if payload.cloud_enrichment:
+            saved_provider, saved_model = _resolve_saved_llm_defaults()
+            try:
+                provider_obj = create_provider(provider_override=saved_provider, model_override=saved_model)
+            except LLMError:
+                provider_obj = None
+        return analysis_service.start(
+            library_id=lib_id,
+            mode=payload.mode,
+            track_id=payload.track_id,
+            cloud_enrichment=payload.cloud_enrichment,
+            provider=provider_obj,
+        )
+
+    @app.post("/api/analysis/pause", dependencies=[Depends(require_auth)])
+    def analysis_pause() -> dict[str, Any]:
+        return analysis_service.pause()
+
+    @app.post("/api/analysis/resume", dependencies=[Depends(require_auth)])
+    def analysis_resume() -> dict[str, Any]:
+        return analysis_service.resume()
+
+    @app.post("/api/analysis/cancel", dependencies=[Depends(require_auth)])
+    def analysis_cancel() -> dict[str, Any]:
+        return analysis_service.cancel()
+
+    @app.get("/api/analysis/status", dependencies=[Depends(require_auth)])
+    def analysis_status() -> dict[str, Any]:
+        return analysis_service.get_status()
+
+    @app.put("/api/tracks/{track_id}/moods", dependencies=[Depends(require_auth)])
+    def update_track_moods(track_id: str, payload: TrackClassificationUpdate) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            if not get_track_with_library(conn, track_id):
+                raise HTTPException(status_code=404, detail="Track not found.")
+            set_human_track_moods(conn, track_id, payload.moods, payload.excluded_moods)
+        return {"ok": True, "track_id": track_id, "moods": payload.moods}
+
+    @app.post("/api/tracks/feedback", dependencies=[Depends(require_auth)])
+    def track_feedback(payload: TrackFeedbackRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            if not get_track_with_library(conn, payload.track_id):
+                raise HTTPException(status_code=404, detail="Track not found.")
+            record_recommendation_feedback(
+                conn,
+                track_id=payload.track_id,
+                feedback_type=payload.feedback_type,
+                context_mood=payload.context_mood,
+                context_activity=payload.context_activity,
+                reason=payload.reason,
+            )
+        return {"ok": True}
+
+    @app.get("/api/preferences/learned", dependencies=[Depends(require_auth)])
+    def get_learned_preferences() -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            return {
+                "preferences": list_user_preferences(conn),
+                "mood_categories": list(MOOD_CATEGORIES),
+                "activity_tags": list(ACTIVITY_TAGS),
+            }
+
+    @app.post("/api/preferences/learned", dependencies=[Depends(require_auth)])
+    def add_learned_preference(payload: UserPreferenceRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            add_user_preference(conn, payload.pref_type, payload.value)
+        return {"ok": True}
+
+    @app.delete("/api/preferences/learned", dependencies=[Depends(require_auth)])
+    def clear_learned_preferences() -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            reset_learned_preferences(conn)
+        return {"ok": True}
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:
@@ -368,14 +594,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         root_path: str = Query(..., min_length=1),
         artist: str | None = Query(default=None),
         search: str | None = Query(default=None),
+        mood: str | None = Query(default=None),
+        activity: str | None = Query(default=None),
     ) -> dict[str, Any]:
         resolved_root = str(Path(root_path).resolve())
         with get_connection(cfg.db_path) as conn:
             lib = get_library_by_root(conn, resolved_root)
             if not lib:
                 raise HTTPException(status_code=404, detail="Library root is not authorized or scanned.")
-            tracks = query_tracks(conn, int(lib["id"]), artist=artist, search=search)
+            tracks = query_tracks(conn, int(lib["id"]), artist=artist, search=search, mood=mood, activity=activity)
             artists = list_artists(conn, int(lib["id"]))
+            cls_map = get_track_classifications(conn, int(lib["id"]))
+            for tr in tracks:
+                cls = cls_map.get(str(tr["track_id"]), {})
+                tr["moods"] = cls.get("moods", [])
+                tr["activities"] = cls.get("activities", [])
+                tr["analysis_status"] = cls.get("analysis_status", "pending")
         return {
             "library_id": lib["id"],
             "root_path": lib["root_path"],
