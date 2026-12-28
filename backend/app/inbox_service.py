@@ -82,6 +82,38 @@ class _InboxEventHandler(FileSystemEventHandler):
             self._service.handle_detected_file(Path(event.dest_path), source_type="watch_folder")
 
 
+_BLOCKED_STREAMING_DOMAINS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "spotify.com",
+    "open.spotify.com",
+    "music.apple.com",
+    "soundcloud.com",
+    "tidal.com",
+    "deezer.com",
+    "pandora.com",
+}
+
+
+def _validate_authorized_url(url: str) -> str:
+    from urllib.parse import urlparse
+
+    cleaned = url.strip()
+    if not cleaned.startswith("https://"):
+        raise ValueError("Only HTTPS authorized audio URLs are permitted.")
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Invalid download URL hostname.")
+    if host in _BLOCKED_STREAMING_DOMAINS or any(host.endswith(f".{d}") for d in _BLOCKED_STREAMING_DOMAINS):
+        raise ValueError(
+            f"Protected streaming domain '{host}' is not permitted for direct audio extraction."
+        )
+    return cleaned
+
+
 class MusicInboxService:
     """Manages authorized audio imports, duplicate detection, and explicit watchdog monitoring."""
 
@@ -92,6 +124,7 @@ class MusicInboxService:
         self._observer: Any = None
         self._watched_folder: Path | None = None
         self._in_progress_paths: set[str] = set()
+        self._active_downloads: dict[str, dict[str, Any]] = {}
 
     def get_watch_status(self) -> dict[str, Any]:
         with self._lock:
@@ -241,6 +274,22 @@ class MusicInboxService:
             "availability_status": "online_metadata",
         }
 
+    def cancel_download(self, download_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._active_downloads.get(download_id)
+            if not entry:
+                return {"download_id": download_id, "status": "not_found", "cancelled": False}
+            entry["cancelled"] = True
+            entry["status"] = "cancelled"
+            return dict(entry)
+
+    def get_download_status(self, download_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._active_downloads.get(download_id)
+            if not entry:
+                return {"download_id": download_id, "status": "unknown"}
+            return dict(entry)
+
     def download_authorized_audio(
         self,
         *,
@@ -248,16 +297,31 @@ class MusicInboxService:
         inbox_dir: Path,
         filename: str,
         library_id: int | None = None,
+        download_id: str | None = None,
+        source_name: str | None = None,
+        authorization_note: str | None = None,
     ) -> dict[str, Any]:
         """Safely download a creator-authorized/public-domain audio URL via .part temp file + atomic rename."""
         import httpx
 
-        cleaned = url.strip()
-        if not cleaned.startswith("https://"):
-            raise ValueError("Only HTTPS authorized audio URLs are permitted.")
+        cleaned = _validate_authorized_url(url)
         safe_name = "".join(c for c in Path(filename).name if c not in '<>:"/\\|?*').strip()
         if not safe_name or Path(safe_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise ValueError("Filename must have a supported audio extension (.mp3, .flac, .wav, .ogg, .opus).")
+
+        dl_id = download_id or f"dl-{uuid.uuid4().hex[:10]}"
+        with self._lock:
+            self._active_downloads[dl_id] = {
+                "download_id": dl_id,
+                "filename": safe_name,
+                "source_name": source_name or "Authorized HTTPS",
+                "authorization_note": authorization_note or "",
+                "status": "downloading",
+                "bytes_downloaded": 0,
+                "total_bytes": 0,
+                "cancelled": False,
+                "error": None,
+            }
 
         inbox_dir.mkdir(parents=True, exist_ok=True)
         dest = (inbox_dir / safe_name).resolve()
@@ -273,17 +337,49 @@ class MusicInboxService:
             with httpx.Client(timeout=20.0, follow_redirects=True) as client:
                 with client.stream("GET", cleaned) as resp:
                     resp.raise_for_status()
+                    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    if ctype and not (
+                        ctype.startswith("audio/")
+                        or ctype in {"application/octet-stream", "binary/octet-stream", "application/ogg"}
+                    ):
+                        raise ValueError(
+                            f"Rejected response Content-Type '{ctype}'. Expected an audio file stream."
+                        )
                     content_len = int(resp.headers.get("content-length") or 0)
+                    with self._lock:
+                        self._active_downloads[dl_id]["total_bytes"] = content_len
                     free_bytes = shutil.disk_usage(inbox_dir).free
                     if content_len > 0 and content_len + 1024 * 1024 > free_bytes:
                         raise OSError("Insufficient disk space for authorized audio import.")
+                    downloaded = 0
                     with part_path.open("wb") as fh:
                         for chunk in resp.iter_bytes(65536):
+                            with self._lock:
+                                if self._active_downloads.get(dl_id, {}).get("cancelled"):
+                                    raise RuntimeError("Download cancelled by user.")
                             fh.write(chunk)
+                            downloaded += len(chunk)
+                            with self._lock:
+                                if dl_id in self._active_downloads:
+                                    self._active_downloads[dl_id]["bytes_downloaded"] = downloaded
             _extract_audio_info(part_path)
             os.replace(part_path, dest)
-            return self.import_file(file_path=dest, library_id=library_id, source_type="authorized_download")
-        except Exception:
+            item = self.import_file(file_path=dest, library_id=library_id, source_type="authorized_download")
+            with self._lock:
+                if dl_id in self._active_downloads:
+                    self._active_downloads[dl_id]["status"] = "completed"
+            return {
+                **item,
+                "download_id": dl_id,
+                "source_name": source_name or "Authorized HTTPS",
+                "authorization_note": authorization_note or "",
+            }
+        except Exception as exc:
+            with self._lock:
+                if dl_id in self._active_downloads:
+                    if not self._active_downloads[dl_id].get("cancelled"):
+                        self._active_downloads[dl_id]["status"] = "failed"
+                    self._active_downloads[dl_id]["error"] = str(exc)
             if part_path.exists():
                 try:
                     part_path.unlink()

@@ -953,6 +953,42 @@ function registerIpcHandlers(): void {
     });
   });
 
+  ipcMain.handle("musictrail:downloadAuthorizedAudio", async (event, args: unknown) => {
+    validateSender(event);
+    const { url, filename, rootPath, downloadId, sourceName, authorizationNote } = (args || {}) as {
+      url?: unknown;
+      filename?: unknown;
+      rootPath?: unknown;
+      downloadId?: unknown;
+      sourceName?: unknown;
+      authorizationNote?: unknown;
+    };
+    if (typeof url !== "string" || !url.trim()) throw new Error("Invalid download URL.");
+    if (typeof filename !== "string" || !filename.trim()) throw new Error("Invalid filename.");
+    const authorizedRoot =
+      typeof rootPath === "string" && rootPath.trim() ? requireAuthorizedRoot(rootPath) : undefined;
+    return callBackend("POST", "/api/inbox/download", {
+      url: url.trim(),
+      filename: filename.trim(),
+      root_path: authorizedRoot,
+      download_id: typeof downloadId === "string" ? downloadId : undefined,
+      source_name: typeof sourceName === "string" ? sourceName : undefined,
+      authorization_note: typeof authorizationNote === "string" ? authorizationNote : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:cancelAuthorizedDownload", async (event, downloadId: unknown) => {
+    validateSender(event);
+    if (typeof downloadId !== "string" || !downloadId.trim()) throw new Error("Invalid downloadId.");
+    return callBackend("POST", "/api/inbox/download/cancel", { download_id: downloadId.trim() });
+  });
+
+  ipcMain.handle("musictrail:getAuthorizedDownloadStatus", async (event, downloadId: unknown) => {
+    validateSender(event);
+    if (typeof downloadId !== "string" || !downloadId.trim()) throw new Error("Invalid downloadId.");
+    return callBackend("GET", `/api/inbox/download/status/${encodeURIComponent(downloadId.trim())}`);
+  });
+
   ipcMain.handle("musictrail:previewOrganization", async (event, args: unknown) => {
     validateSender(event);
     const { inboxId, rootPath, strategy, storageMode, customPlaylist } = (args || {}) as {

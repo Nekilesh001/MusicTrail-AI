@@ -71,6 +71,10 @@ export interface PendingApprovalPayload {
   destination?: string;
   storage_mode?: PlaylistStorageMode;
   existing_conflict?: boolean;
+  existing_count?: number;
+  newly_added_count?: number;
+  skipped_duplicates?: string[];
+  final_count?: number;
   consequences?: string;
 }
 
@@ -209,6 +213,24 @@ export interface AgentActivityStep {
   goal_progress: string;
 }
 
+export interface OnlineCandidate {
+  mbid: string;
+  title: string;
+  artist: string;
+  artist_mbid?: string | null;
+  album?: string;
+  release_mbid?: string | null;
+  duration_sec?: number | null;
+  tags?: string[];
+  artwork_url?: string | null;
+  external_url?: string;
+  source: string;
+  availability_status: "local_playable" | "online_metadata" | "authorized_download";
+  local_track_id?: string | null;
+  authorized_download_url?: string | null;
+  listen_count?: number | null;
+}
+
 export interface AgentRunResult {
   thread_id: string;
   run_id: string;
@@ -216,6 +238,7 @@ export interface AgentRunResult {
   model: string;
   assistant_message: string;
   tracks: TrackItem[];
+  online_candidates?: OnlineCandidate[];
   playlists: SavedPlaylistSummary[];
   playback_command: PlaybackCommand | null;
   selected_track_ids: string[];
@@ -473,6 +496,16 @@ export interface MusicTrailAPI {
   startInboxWatch?: (folderPath: string) => Promise<{ watching: boolean; watched_folder: string | null }>;
   stopInboxWatch?: () => Promise<{ watching: boolean; watched_folder: string | null }>;
   registerExternalLink?: (args: { url: string; title?: string }) => Promise<Record<string, unknown>>;
+  downloadAuthorizedAudio?: (args: {
+    url: string;
+    filename: string;
+    rootPath?: string;
+    downloadId?: string;
+    sourceName?: string;
+    authorizationNote?: string;
+  }) => Promise<{ imported: Record<string, unknown> }>;
+  cancelAuthorizedDownload?: (downloadId: string) => Promise<Record<string, unknown>>;
+  getAuthorizedDownloadStatus?: (downloadId: string) => Promise<Record<string, unknown>>;
   previewOrganization?: (args: {
     inboxId: string;
     rootPath: string;

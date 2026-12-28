@@ -141,9 +141,22 @@ export function DiscoverView({ rootPath }: DiscoverViewProps) {
 interface InboxViewProps {
   rootPath: string;
   mode: "inbox" | "unorganized";
+  onLibraryUpdated?: () => void;
 }
 
-export function InboxAndOrganizeView({ rootPath, mode }: InboxViewProps) {
+interface DownloadQueueItem {
+  id: string;
+  url: string;
+  filename: string;
+  sourceName: string;
+  authorizationNote: string;
+  status: "preview" | "downloading" | "completed" | "failed" | "cancelled";
+  progressText?: string;
+  error?: string;
+  resultStatus?: string;
+}
+
+export function InboxAndOrganizeView({ rootPath, mode, onLibraryUpdated }: InboxViewProps) {
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [watchStatus, setWatchStatus] = useState<{ watching: boolean; watched_folder: string | null }>({
     watching: false,
@@ -155,6 +168,13 @@ export function InboxAndOrganizeView({ rootPath, mode }: InboxViewProps) {
   const [history, setHistory] = useState<Array<Record<string, unknown>>>([]);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const [dlUrl, setDlUrl] = useState("");
+  const [dlFilename, setDlFilename] = useState("");
+  const [dlSourceName, setDlSourceName] = useState("Creator / Public Domain");
+  const [dlAuthConfirmed, setDlAuthConfirmed] = useState(false);
+  const [dlBulkText, setDlBulkText] = useState("");
+  const [dlQueue, setDlQueue] = useState<DownloadQueueItem[]>([]);
 
   const refresh = async () => {
     try {
@@ -178,9 +198,109 @@ export function InboxAndOrganizeView({ rootPath, mode }: InboxViewProps) {
       await window.musictrail.importInboxFiles?.({ filePaths: paths, rootPath: rootPath || undefined });
       setStatusNote(`Imported ${paths.length} audio file(s) into Inbox.`);
       await refresh();
+      onLibraryUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Import failed.");
     }
+  };
+
+  const handleStageDownloads = () => {
+    setError(null);
+    if (!dlAuthConfirmed) {
+      setError("Please confirm that the audio URL(s) are creator-authorized or public-domain before staging.");
+      return;
+    }
+    const staged: DownloadQueueItem[] = [];
+    if (dlUrl.trim() && dlFilename.trim()) {
+      staged.push({
+        id: `dl-${Date.now()}-0`,
+        url: dlUrl.trim(),
+        filename: dlFilename.trim(),
+        sourceName: dlSourceName.trim() || "Authorized HTTPS",
+        authorizationNote: "User-confirmed authorized source",
+        status: "preview",
+      });
+    }
+    if (dlBulkText.trim()) {
+      const lines = dlBulkText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      lines.forEach((line, idx) => {
+        const parts = line.split("|").map((p) => p.trim());
+        if (parts.length >= 2 && parts[0] && parts[1]) {
+          staged.push({
+            id: `dl-${Date.now()}-${idx + 1}`,
+            url: parts[0],
+            filename: parts[1],
+            sourceName: parts[2] || dlSourceName.trim() || "Authorized HTTPS",
+            authorizationNote: "User-confirmed authorized bulk source",
+            status: "preview",
+          });
+        }
+      });
+    }
+    if (staged.length === 0) {
+      setError("Enter a valid HTTPS URL + Filename (or bulk lines formatted as url | filename).");
+      return;
+    }
+    setDlQueue((prev) => [...staged, ...prev]);
+    setDlUrl("");
+    setDlFilename("");
+    setDlBulkText("");
+  };
+
+  const executeDownloadItem = async (item: DownloadQueueItem) => {
+    setError(null);
+    setDlQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: "downloading", progressText: "Downloading...", error: undefined } : q))
+    );
+    try {
+      const res = await window.musictrail.downloadAuthorizedAudio?.({
+        url: item.url,
+        filename: item.filename,
+        rootPath: rootPath || undefined,
+        downloadId: item.id,
+        sourceName: item.sourceName,
+        authorizationNote: item.authorizationNote,
+      });
+      const importedStatus = String(res?.imported?.status || "unorganized");
+      setDlQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? {
+                ...q,
+                status: "completed",
+                progressText: importedStatus === "duplicate" ? "Imported (Duplicate detected)" : "Imported to Inbox",
+                resultStatus: importedStatus,
+              }
+            : q
+        )
+      );
+      setStatusNote(`Authorized download completed: ${item.filename}`);
+      await refresh();
+      onLibraryUpdated?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Download failed.";
+      setDlQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? {
+                ...q,
+                status: msg.toLowerCase().includes("cancel") ? "cancelled" : "failed",
+                error: msg,
+                progressText: undefined,
+              }
+            : q
+        )
+      );
+    }
+  };
+
+  const handleCancelDownload = async (id: string) => {
+    try {
+      await window.musictrail.cancelAuthorizedDownload?.(id);
+    } catch {
+      // Best-effort cancellation
+    }
+    setDlQueue((prev) => prev.map((q) => (q.id === id ? { ...q, status: "cancelled", progressText: "Cancelled" } : q)));
   };
 
   const handleStartWatch = async () => {
@@ -266,6 +386,103 @@ export function InboxAndOrganizeView({ rootPath, mode }: InboxViewProps) {
         )}
         {statusNote && <div className="banner success">{statusNote}</div>}
         {error && <div className="banner error">{error}</div>}
+
+        {mode === "inbox" && (
+          <div className="banner" style={{ marginBottom: 12 }} data-testid="authorized-download-panel">
+            <strong>Authorized Downloads &amp; Imports</strong>
+            <div className="muted" style={{ marginTop: 4 }}>
+              Destination: <code>{rootPath ? `${rootPath}\\Inbox` : "Managed App Inbox"}</code> — Only creator-authorized or public-domain HTTPS audio streams are permitted.
+            </div>
+            <div className="filters-row" style={{ marginTop: 8 }}>
+              <input
+                type="url"
+                aria-label="Authorized audio URL"
+                placeholder="https://example.org/track.mp3"
+                value={dlUrl}
+                onChange={(e) => setDlUrl(e.target.value)}
+              />
+              <input
+                type="text"
+                aria-label="Target filename"
+                placeholder="Track Name.mp3"
+                value={dlFilename}
+                onChange={(e) => setDlFilename(e.target.value)}
+              />
+              <input
+                type="text"
+                aria-label="Authorized source name"
+                placeholder="Source (e.g. Jamendo / CC0)"
+                value={dlSourceName}
+                onChange={(e) => setDlSourceName(e.target.value)}
+              />
+            </div>
+            <textarea
+              aria-label="Bulk authorized URLs"
+              rows={2}
+              placeholder="Optional bulk list (one per line): https://... | Filename.mp3 | Source"
+              value={dlBulkText}
+              onChange={(e) => setDlBulkText(e.target.value)}
+              style={{ width: "100%", marginTop: 6 }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={dlAuthConfirmed}
+                  onChange={(e) => setDlAuthConfirmed(e.target.checked)}
+                />
+                <span>I confirm these recordings are authorized for download</span>
+              </label>
+              <button type="button" onClick={handleStageDownloads}>
+                Preview Download
+              </button>
+            </div>
+
+            {dlQueue.length > 0 && (
+              <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }} data-testid="authorized-download-queue">
+                {dlQueue.map((q) => (
+                  <div key={q.id} className="list-item">
+                    <div>
+                      <div style={{ fontWeight: 500 }}>
+                        {q.filename} <span className="status-pill">{q.sourceName}</span>
+                      </div>
+                      <div className="muted">
+                        Status: {q.status}
+                        {q.progressText ? ` — ${q.progressText}` : ""}
+                        {q.error ? ` (${q.error})` : ""}
+                      </div>
+                    </div>
+                    <div className="button-row">
+                      {q.status === "preview" && (
+                        <>
+                          <button type="button" className="primary" onClick={() => void executeDownloadItem(q)}>
+                            Approve &amp; Download
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDlQueue((prev) => prev.filter((item) => item.id !== q.id))}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                      {q.status === "downloading" && (
+                        <button type="button" onClick={() => void handleCancelDownload(q.id)}>
+                          Cancel
+                        </button>
+                      )}
+                      {(q.status === "failed" || q.status === "cancelled") && (
+                        <button type="button" onClick={() => void executeDownloadItem(q)}>
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="filters-row">
           <select aria-label="Organization strategy" value={strategy} onChange={(e) => setStrategy(e.target.value)}>

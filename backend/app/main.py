@@ -257,6 +257,13 @@ class InboxAuthorizedDownloadRequest(BaseModel):
     url: str = Field(..., min_length=10, max_length=500)
     filename: str = Field(..., min_length=3, max_length=160)
     root_path: str | None = Field(default=None)
+    download_id: str | None = Field(default=None, max_length=64)
+    source_name: str | None = Field(default=None, max_length=120)
+    authorization_note: str | None = Field(default=None, max_length=240)
+
+
+class InboxDownloadCancelRequest(BaseModel):
+    download_id: str = Field(..., min_length=1, max_length=64)
 
 
 class OrganizePreviewRequest(BaseModel):
@@ -852,6 +859,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/inbox/download", dependencies=[Depends(require_auth)])
     def inbox_authorized_download(payload: InboxAuthorizedDownloadRequest) -> dict[str, Any]:
         lib_id = None
+        resolved_root: Path | None = None
         inbox_dir = cfg.db_path.parent / "inbox"
         if payload.root_path and payload.root_path.strip():
             resolved_root = _validate_library_root_candidate(payload.root_path)
@@ -866,10 +874,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 inbox_dir=inbox_dir,
                 filename=payload.filename,
                 library_id=lib_id,
+                download_id=payload.download_id,
+                source_name=payload.source_name,
+                authorization_note=payload.authorization_note,
             )
+            if resolved_root is not None:
+                report = scan_directory(resolved_root)
+                with get_connection(cfg.db_path) as conn:
+                    synced_lib_id = upsert_library(conn, report.root_path)
+                    replace_library_tracks(conn, synced_lib_id, report.tracks)
             return {"imported": item}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/inbox/download/cancel", dependencies=[Depends(require_auth)])
+    def inbox_download_cancel(payload: InboxDownloadCancelRequest) -> dict[str, Any]:
+        return inbox_service.cancel_download(payload.download_id)
+
+    @app.get("/api/inbox/download/status/{download_id}", dependencies=[Depends(require_auth)])
+    def inbox_download_status(download_id: str) -> dict[str, Any]:
+        return inbox_service.get_download_status(download_id)
 
     @app.post("/api/organize/preview", dependencies=[Depends(require_auth)])
     def organize_preview(payload: OrganizePreviewRequest) -> dict[str, Any]:

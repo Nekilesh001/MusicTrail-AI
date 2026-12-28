@@ -244,6 +244,18 @@ contextBridge.exposeInMainWorld("musictrail", {
   stopInboxWatch: () => ipcRenderer.invoke("musictrail:stopInboxWatch"),
   registerExternalLink: (args: { url: string; title?: string }) =>
     ipcRenderer.invoke("musictrail:registerExternalLink", args),
+  downloadAuthorizedAudio: (args: {
+    url: string;
+    filename: string;
+    rootPath?: string;
+    downloadId?: string;
+    sourceName?: string;
+    authorizationNote?: string;
+  }) => ipcRenderer.invoke("musictrail:downloadAuthorizedAudio", args),
+  cancelAuthorizedDownload: (downloadId: string) =>
+    ipcRenderer.invoke("musictrail:cancelAuthorizedDownload", downloadId),
+  getAuthorizedDownloadStatus: (downloadId: string) =>
+    ipcRenderer.invoke("musictrail:getAuthorizedDownloadStatus", downloadId),
   previewOrganization: (args: {
     inboxId: string;
     rootPath: string;
