@@ -203,6 +203,8 @@ contextBridge.exposeInMainWorld("musictrail", {
     decision: "approve" | "reject" | "modify" | "cancel" | "alternatives";
     allowReplace?: boolean;
     rejectedTrackIds?: string[];
+    modifiedMoods?: string[];
+    modifiedLanguage?: string;
   }) => ipcRenderer.invoke("musictrail:resumeAgentRun", args),
   getRecentlyPlayed: (args?: { threadId?: string; distinct?: boolean }) =>
     ipcRenderer.invoke("musictrail:getRecentlyPlayed", args),

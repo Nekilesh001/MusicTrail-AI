@@ -218,6 +218,13 @@ def _last_searched_artist(search_history: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def _norm_title(val: Any) -> str:
+    import re
+
+    cleaned = re.sub(r"\.(mp3|wav|flac|ogg|opus)$", "", str(val or "").strip(), flags=re.IGNORECASE)
+    return re.sub(r"[\s_\-]+", " ", cleaned).strip().lower()
+
+
 def _resolve_track_from_context(
     db_path: Path,
     root_path: str | None,
@@ -237,11 +244,11 @@ def _resolve_track_from_context(
             return ("found", last_results[idx])
         return ("none", None)
 
-    title_q = str(params.get("title") or "").strip().lower()
+    title_q = _norm_title(params.get("title"))
     if title_q:
         # 1. Check recent results first
         recent_matches = [
-            t for t in last_results if title_q in str(t.get("title") or "").lower()
+            t for t in last_results if title_q in _norm_title(t.get("title"))
         ]
         if len(recent_matches) == 1:
             return ("found", recent_matches[0])
@@ -255,10 +262,10 @@ def _resolve_track_from_context(
                 lib = get_library_by_root(conn, resolved_root)
                 if lib:
                     all_tracks = query_tracks(conn, int(lib["id"]))
-                    exact = [t for t in all_tracks if str(t.get("title") or "").strip().lower() == title_q]
+                    exact = [t for t in all_tracks if _norm_title(t.get("title")) == title_q]
                     if len(exact) == 1:
                         return ("found", exact[0])
-                    partial = [t for t in all_tracks if title_q in str(t.get("title") or "").lower()]
+                    partial = [t for t in all_tracks if title_q in _norm_title(t.get("title"))]
                     if len(partial) == 1:
                         return ("found", partial[0])
                     if len(partial) > 1:
@@ -1165,6 +1172,14 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                 step_outcome = "Target track not found."
             else:
                 prop_id = uuid.uuid4().hex
+                with get_connection(db_path) as conn:
+                    existing_detail = get_track_intelligence_detail(conn, str(target["track_id"])) or {}
+                existing_moods = [
+                    str(m["mood"])
+                    for m in existing_detail.get("moods", [])
+                    if not m.get("is_excluded")
+                ]
+                existing_language = str(existing_detail.get("language") or "Unknown")
                 if action == "update_track_mood":
                     norm_moods = [normalize_mood(m) or m for m in params.get("moods", [])]
                     pending_approval = {
@@ -1172,12 +1187,15 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         "operation_type": "update_track_mood",
                         "track_id": str(target["track_id"]),
                         "title": str(target["title"]),
+                        "artist": str(target.get("artist") or "Unknown Artist"),
+                        "existing_moods": existing_moods,
                         "moods": norm_moods,
                         "excluded_moods": list(params.get("excluded_moods", [])),
+                        "consequences": "Updates SQLite mood classification as a human override; original audio files are not modified.",
                     }
                     assistant_message = (
-                        f"Prepared mood update for '{target['title']}': {', '.join(norm_moods)}. "
-                        "Please approve or reject this change."
+                        f"Prepared mood update for '{target['title']}' by {target.get('artist') or 'Unknown Artist'}: "
+                        f"{', '.join(norm_moods)}. Please approve, modify, or reject this change."
                     )
                 else:
                     lang_name, lang_code = normalize_language(str(params["language"]))
@@ -1188,12 +1206,15 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         "operation_type": "update_track_language",
                         "track_id": str(target["track_id"]),
                         "title": str(target["title"]),
+                        "artist": str(target.get("artist") or "Unknown Artist"),
+                        "existing_language": existing_language,
                         "language": lang_name,
                         "language_code": lang_code,
+                        "consequences": "Updates SQLite language classification as a human override; original audio files are not modified.",
                     }
                     assistant_message = (
-                        f"Prepared language update for '{target['title']}' to {lang_name}. "
-                        "Please approve or reject this change."
+                        f"Prepared language update for '{target['title']}' by {target.get('artist') or 'Unknown Artist'} "
+                        f"to {lang_name}. Please approve, modify, or reject this change."
                     )
                 execution_status = "awaiting_human_approval"
                 made_progress = True
@@ -1339,7 +1360,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
         user_choice = str(decision_obj.get("decision") or "cancel").lower()
         proposal_id = str(pending.get("proposal_id") or "")
 
-        if user_choice == "approve" and proposal_id:
+        if user_choice in {"approve", "modify"} and proposal_id:
             op_type = str(pending.get("operation_type") or "")
             if op_type in {"update_track_mood", "update_track_language"}:
                 with get_connection(db_path) as conn:
@@ -1352,24 +1373,37 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         }
                     tid = str(pending["track_id"])
                     if op_type == "update_track_mood":
+                        final_moods = (
+                            [normalize_mood(m) or m for m in decision_obj.get("modified_moods", [])]
+                            if user_choice == "modify" and decision_obj.get("modified_moods")
+                            else list(pending.get("moods", []))
+                        )
                         set_human_track_moods(
                             conn,
                             tid,
-                            list(pending.get("moods", [])),
+                            final_moods,
                             list(pending.get("excluded_moods", [])),
                         )
-                        msg = f"Updated moods for '{pending.get('title')}' to {', '.join(pending.get('moods', []))}."
+                        msg = f"Updated moods for '{pending.get('title')}' to {', '.join(final_moods)}."
                     else:
+                        raw_lang = (
+                            str(decision_obj.get("modified_language") or pending["language"])
+                            if user_choice == "modify"
+                            else str(pending["language"])
+                        )
+                        lang_name, lang_code = normalize_language(raw_lang)
+                        if lang_name == "Unknown":
+                            lang_name = raw_lang.strip().title()
                         upsert_track_language(
                             conn,
                             track_id=tid,
-                            language=str(pending["language"]),
-                            language_code=str(pending.get("language_code") or "und"),
+                            language=lang_name,
+                            language_code=lang_code,
                             confidence=1.0,
                             classification_source="human",
                             user_override=True,
                         )
-                        msg = f"Updated language for '{pending.get('title')}' to {pending.get('language')}."
+                        msg = f"Updated language for '{pending.get('title')}' to {lang_name}."
                     record_execution_receipt(
                         conn,
                         proposal_id=proposal_id,
@@ -1711,6 +1745,8 @@ def resume_agent_run(
     decision: str,
     allow_replace: bool = False,
     rejected_track_ids: list[str] | None = None,
+    modified_moods: list[str] | None = None,
+    modified_language: str | None = None,
 ) -> dict[str, Any]:
     """Resume an interrupted LangGraph HITL run using Command(resume=...)."""
     with get_connection(db_path) as conn:
@@ -1748,6 +1784,8 @@ def resume_agent_run(
                     "decision": decision,
                     "allow_replace": allow_replace,
                     "rejected_track_ids": rejected_track_ids or [],
+                    "modified_moods": modified_moods or [],
+                    "modified_language": modified_language,
                 }
             ),
             config={"configurable": {"thread_id": thread_id}},

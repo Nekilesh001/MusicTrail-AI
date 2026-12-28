@@ -677,3 +677,159 @@ test("Electron desktop E2E: insufficient artist search, continuation cards, part
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+
+test("Electron desktop E2E: inline mood approval card appears immediately and enables subsequent romantic search", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "musictrail-inline-e2e-"));
+  const libRoot = path.join(tmpBase, "music");
+  const userDataDir = path.join(tmpBase, "userdata");
+  fs.mkdirSync(libRoot, { recursive: true });
+  writePlayableWav(path.join(libRoot, "Track_Romantic.wav"), 330, 1.5);
+
+  const frontendDir = path.resolve(__dirname, "..");
+  const launchEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k !== "ELECTRON_RUN_AS_NODE" && typeof v === "string") launchEnv[k] = v;
+  }
+  launchEnv.MUSICTRAIL_USER_DATA_DIR = userDataDir;
+  launchEnv.MUSICTRAIL_USE_DIST = "1";
+
+  const electronApp = await electron.launch({
+    args: ["."],
+    cwd: frontendDir,
+    env: launchEnv,
+  });
+
+  try {
+    const page = await electronApp.firstWindow();
+    await expect(page.getByText("Backend Ready")).toBeVisible({ timeout: 15000 });
+
+    await electronApp.evaluate(({ dialog }, targetRoot) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [targetRoot] });
+    }, libRoot);
+
+    await page.getByRole("button", { name: "Select Music Folder" }).first().click();
+    await expect(page.getByText("Tracks (1)")).toBeVisible({ timeout: 15000 });
+
+    const trackInfo = await page.evaluate(async (root) => {
+      const res = await window.musictrail.getTracks({ rootPath: root });
+      return res.tracks[0];
+    }, libRoot);
+
+    await electronApp.evaluate(({ ipcMain }, track) => {
+      let approvedRomantic = false;
+      ipcMain.removeHandler("musictrail:runAgentCommand");
+      ipcMain.handle("musictrail:runAgentCommand", (_e, args) => {
+        const cmd = String(args?.command || "").toLowerCase();
+        if (cmd.includes("mark")) {
+          return {
+            thread_id: args.threadId || "default",
+            run_id: "e2e-mood-run-1",
+            provider: "groq",
+            model: "openai/gpt-oss-20b",
+            assistant_message: `Prepared mood update for '${track.title}' by ${track.artist}: Romantic. Please approve, modify, or reject this change.`,
+            tracks: [],
+            playlists: [],
+            playback_command: null,
+            selected_track_ids: [],
+            playlist_proposal_request: null,
+            pending_approval: {
+              proposal_id: "e2e-prop-mood-1",
+              operation_type: "update_track_mood",
+              track_id: track.track_id,
+              title: track.title,
+              artist: track.artist,
+              existing_moods: [],
+              moods: ["Romantic"],
+              consequences: "Updates SQLite mood classification as a human override; original audio files are not modified.",
+            },
+            clarification_options: [],
+            clarification_actions: [],
+            activity: {
+              user_intent: "Mark Track_Romantic as romantic",
+              selected_action: "update_track_mood",
+              parameters: { title: track.title, moods: ["Romantic"] },
+              goal_description: "Mark Track_Romantic as romantic",
+              target_count: null,
+              explanation: "Requesting approval",
+              requires_human_approval: true,
+              action_status: "ready_for_preview",
+              is_implemented: true,
+              execution_status: "awaiting_human_approval",
+              iterations: 1,
+              steps: [],
+              observations: [],
+              requested_count: null,
+              matched_count: null,
+              remaining_count: null,
+              goal_satisfied: false,
+            },
+          };
+        }
+        return {
+          thread_id: args.threadId || "default",
+          run_id: "e2e-mood-run-2",
+          provider: "groq",
+          model: "openai/gpt-oss-20b",
+          assistant_message: approvedRomantic
+            ? "Found 1 track(s) matching your mood request."
+            : "No matching tracks found.",
+          tracks: approvedRomantic ? [track] : [],
+          playlists: [],
+          playback_command: null,
+          selected_track_ids: [],
+          playlist_proposal_request: null,
+          clarification_options: [],
+          clarification_actions: [],
+          activity: {
+            user_intent: "Find romantic songs",
+            selected_action: "search_by_mood",
+            parameters: { mood: "Romantic" },
+            goal_description: "Find romantic songs",
+            target_count: 5,
+            explanation: "Searching",
+            requires_human_approval: false,
+            action_status: "ready_for_preview",
+            is_implemented: true,
+            execution_status: approvedRomantic ? "completed" : "insufficient_results",
+            iterations: 1,
+            steps: [],
+            observations: [],
+            requested_count: 5,
+            matched_count: approvedRomantic ? 1 : 0,
+            remaining_count: approvedRomantic ? 0 : 5,
+            goal_satisfied: approvedRomantic,
+          },
+        };
+      });
+      ipcMain.removeHandler("musictrail:resumeAgentRun");
+      ipcMain.handle("musictrail:resumeAgentRun", async (_e, args) => {
+        if (args.decision === "approve") {
+          approvedRomantic = true;
+        }
+        return {
+          thread_id: args.threadId,
+          run_id: args.runId,
+          execution_status: "completed",
+          goal_satisfied: true,
+          assistant_message: `Updated moods for '${track.title}' to Romantic.`,
+        };
+      });
+    }, trackInfo);
+
+    await page.getByRole("button", { name: "AI Assistant", exact: true }).click();
+    await page.getByLabel("AI Command Input").fill("Mark Track_Romantic as romantic");
+    await page.getByRole("button", { name: "Send" }).click();
+
+    await expect(page.getByTestId("inline-approval-card")).toBeVisible({ timeout: 15000 });
+    await page.getByTestId("inline-approval-card").getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByText(/Updated moods for 'Track_Romantic' to Romantic/)).toBeVisible({ timeout: 10000 });
+
+    await page.getByLabel("AI Command Input").fill("Find romantic songs");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByTestId("assistant-track-results").getByText(/Track_Romantic/)).toBeVisible({ timeout: 15000 });
+  } finally {
+    await electronApp.close();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});

@@ -399,3 +399,61 @@ def test_artist_search_insufficient_accept_and_separate_cloud_cache(tmp_path: Pa
     assert acc["execution_status"] == "completed"
     assert acc["goal_satisfied"] is True
     assert len(acc["tracks"]) == 2
+
+
+def test_inline_approval_payload_modify_and_romantic_search_after_approval(tmp_path: Path) -> None:
+    db_path, lib_root, _ = _setup_library(tmp_path, count=2)
+    p_upd = ScriptedProvider(
+        [
+            {
+                "user_intent": "Mark Song_1 as Romantic",
+                "selected_action": "update_track_mood",
+                "parameters": {"title": "Song_1", "moods": ["Sad"]},
+                "goal_description": "Mark Song_1 as Romantic",
+                "target_count": None,
+                "explanation": "Requesting approval.",
+            }
+        ]
+    )
+    res = run_agent_command(
+        db_path=db_path,
+        provider=p_upd,
+        command="Mark Song_1 as Sad",
+        thread_id="inline-mod",
+        root_path=str(lib_root),
+    )
+    assert res["pending_approval"]["artist"] == "Unknown Artist"
+    assert "consequences" in res["pending_approval"]
+
+    # Modify mood to Romantic upon approval
+    resumed = resume_agent_run(
+        db_path=db_path,
+        provider=None,
+        thread_id="inline-mod",
+        run_id=res["run_id"],
+        decision="modify",
+        modified_moods=["Romantic"],
+    )
+    assert resumed["execution_status"] == "completed"
+
+    # Subsequent Romantic search finds Song_1
+    p_search = ScriptedProvider(
+        [
+            {
+                "user_intent": "Find romantic songs",
+                "selected_action": "search_by_mood",
+                "parameters": {"mood": "Romantic", "limit": 5},
+                "goal_description": "Find romantic songs",
+                "target_count": 5,
+                "explanation": "Searching romantic songs.",
+            }
+        ]
+    )
+    found_res = run_agent_command(
+        db_path=db_path,
+        provider=p_search,
+        command="Find romantic songs",
+        thread_id="inline-mod",
+        root_path=str(lib_root),
+    )
+    assert any(t["title"] == "Song_1" for t in found_res["tracks"])

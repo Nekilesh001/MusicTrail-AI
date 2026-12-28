@@ -109,6 +109,8 @@ export function App() {
   const [agentThreadId, setAgentThreadId] = useState<string>(() => "default");
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRun[]>([]);
+  const [resolvingApprovalIds, setResolvingApprovalIds] = useState<Set<string>>(new Set());
+  const [resolvedApprovalIds, setResolvedApprovalIds] = useState<Set<string>>(new Set());
   const [selectedMood, setSelectedMood] = useState<string>("");
   const [selectedActivity, setSelectedActivity] = useState<string>("");
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
@@ -201,7 +203,9 @@ export function App() {
       try {
         const res = await window.musictrail.getPendingApprovals();
         setPendingApprovals(res.pending);
-      } catch { /* ignore */ }
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : "Failed to retrieve pending approvals.");
+      }
     }
   };
 
@@ -733,6 +737,7 @@ export function App() {
           result.playlist_proposal_request.track_ids
         );
       }
+      await refreshConversationsAndApprovals();
     } catch (err) {
       if (reqId !== commandSeq.current) return;
       const raw = err instanceof Error ? err.message : "Command execution failed.";
@@ -1165,18 +1170,22 @@ export function App() {
                   .then(() => void refreshConversationsAndApprovals())
                   .catch(() => { });
               }}
-              onResumeApproval={(run, decision) => {
+              onResumeApproval={(run, decision, options) => {
                 setAiError(null);
+                setResolvingApprovalIds((prev) => new Set(prev).add(run.run_id));
                 void window.musictrail
                   .resumeAgentRun?.({
                     threadId: run.thread_id,
                     runId: run.run_id,
                     decision,
+                    modifiedMoods: options?.modifiedMoods,
+                    modifiedLanguage: options?.modifiedLanguage,
                   })
                   .then((res) => {
                     if (res.execution_status === "failed") {
                       setAiError(res.assistant_message);
                     } else {
+                      setResolvedApprovalIds((prev) => new Set(prev).add(run.run_id));
                       setAiMessages((prev) => [
                         ...prev,
                         { id: `resume-${Date.now()}`, role: "assistant", text: res.assistant_message },
@@ -1188,8 +1197,17 @@ export function App() {
                   .catch((err) => {
                     setAiError(err instanceof Error ? err.message : "Approval resumption failed.");
                     void refreshConversationsAndApprovals();
+                  })
+                  .finally(() => {
+                    setResolvingApprovalIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(run.run_id);
+                      return next;
+                    });
                   });
               }}
+              resolvingApprovalIds={resolvingApprovalIds}
+              resolvedApprovalIds={resolvedApprovalIds}
               onTrackFeedback={(track, feedbackType) => {
                 void window.musictrail
                   .submitTrackFeedback?.({

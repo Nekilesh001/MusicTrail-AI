@@ -212,6 +212,8 @@ class AgentResumeRequest(BaseModel):
     decision: Literal["approve", "reject", "modify", "cancel", "alternatives"]
     allow_replace: bool = Field(default=False)
     rejected_track_ids: list[str] = Field(default_factory=list)
+    modified_moods: list[str] = Field(default_factory=list)
+    modified_language: str | None = Field(default=None, max_length=60)
 
 
 class BulkBatchCreateRequest(BaseModel):
@@ -510,6 +512,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 decision=payload.decision,
                 allow_replace=payload.allow_replace,
                 rejected_track_ids=payload.rejected_track_ids,
+                modified_moods=payload.modified_moods,
+                modified_language=payload.modified_language,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

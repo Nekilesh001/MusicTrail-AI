@@ -756,4 +756,85 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     expect(screen.getByTestId("assistant-track-results")).toBeInTheDocument();
     expect(api.runAgentCommand).toHaveBeenCalledTimes(1);
   });
+
+  it("renders inline approval card immediately on awaiting_human_approval and refreshes pending approvals", async () => {
+    const api = createMockApi(false);
+    api.runAgentCommand = vi.fn().mockResolvedValue({
+      thread_id: "t-inline",
+      run_id: "run-inline-1",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Prepared mood update for 'One' by Artist A: Romantic.",
+      tracks: [],
+      playlists: [],
+      playback_command: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      pending_approval: {
+        proposal_id: "prop-mood-1",
+        operation_type: "update_track_mood",
+        track_id: "t1",
+        title: "One",
+        artist: "Artist A",
+        existing_moods: [],
+        moods: ["Romantic"],
+        consequences: "Updates SQLite mood classification only.",
+      },
+      clarification_options: [],
+      clarification_actions: [],
+      activity: {
+        user_intent: "Mark One as Romantic",
+        selected_action: "update_track_mood",
+        parameters: { title: "One", moods: ["Romantic"] },
+        goal_description: "Mark One as Romantic",
+        target_count: null,
+        explanation: "Preparing mood update",
+        requires_human_approval: true,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "awaiting_human_approval",
+        iterations: 1,
+        steps: [],
+        observations: [],
+        requested_count: null,
+        matched_count: null,
+        remaining_count: null,
+        goal_satisfied: false,
+      },
+    });
+    api.getPendingApprovals = vi.fn().mockResolvedValue({ pending: [] });
+    api.resumeAgentRun = vi.fn().mockResolvedValue({
+      thread_id: "t-inline",
+      run_id: "run-inline-1",
+      execution_status: "completed",
+      goal_satisfied: true,
+      assistant_message: "Updated moods for 'One' to Romantic.",
+    });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("AI Assistant"));
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Mark One as Romantic" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    await waitFor(() => expect(screen.getByTestId("inline-approval-card")).toBeInTheDocument());
+    expect(api.getPendingApprovals).toHaveBeenCalled();
+    expect(screen.getAllByText(/Artist A/).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(api.resumeAgentRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId: "t-inline",
+          runId: "run-inline-1",
+          decision: "approve",
+        })
+      )
+    );
+    expect(screen.getByText("Resolved")).toBeInTheDocument();
+  });
 });

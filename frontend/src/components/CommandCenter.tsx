@@ -63,8 +63,11 @@ interface CommandCenterProps {
   onDeleteConversation?: (threadId: string) => void;
   onResumeApproval?: (
     run: PendingApprovalRun,
-    decision: "approve" | "reject" | "cancel" | "alternatives"
+    decision: "approve" | "reject" | "modify" | "cancel" | "alternatives",
+    options?: { modifiedMoods?: string[]; modifiedLanguage?: string }
   ) => void;
+  resolvingApprovalIds?: Set<string>;
+  resolvedApprovalIds?: Set<string>;
   onTrackFeedback?: (
     track: TrackItem,
     feedbackType: "good_match" | "not_a_match",
@@ -114,6 +117,8 @@ export function CommandCenter({
   onSelectConversation,
   onDeleteConversation,
   onResumeApproval,
+  resolvingApprovalIds = new Set(),
+  resolvedApprovalIds = new Set(),
   onTrackFeedback,
   onEditTrackMoods,
   rootPath = "",
@@ -128,6 +133,8 @@ export function CommandCenter({
   const [criteriaMood, setCriteriaMood] = useState("");
   const [criteriaLang, setCriteriaLang] = useState("");
   const [criteriaArtist, setCriteriaArtist] = useState("");
+  const [modifyingApprovalRunId, setModifyingApprovalRunId] = useState<string | null>(null);
+  const [modifyDraftValue, setModifyDraftValue] = useState("");
   const [recording, setRecording] = useState(false);
   const [voiceLang, setVoiceLang] = useState("auto");
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
@@ -296,25 +303,43 @@ export function CommandCenter({
 
         {pendingApprovals.length > 0 && onResumeApproval && (
           <div className="banner" style={{ border: "1px solid var(--ai-accent, #8b5cf6)" }} data-testid="pending-approvals-banner">
-            {pendingApprovals.map((pa) => (
-              <div key={pa.run_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <div>
-                  <strong>Pending Approval:</strong> {pa.current_goal || pa.original_goal}
+            {pendingApprovals.map((pa) => {
+              const p = pa.pending_approval;
+              const isBusy = resolvingApprovalIds.has(pa.run_id);
+              const isDone = resolvedApprovalIds.has(pa.run_id);
+              return (
+                <div key={pa.run_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "4px 0" }}>
+                  <div>
+                    <strong>Pending Approval:</strong> {pa.current_goal || pa.original_goal}
+                    {p?.title && (
+                      <div className="muted">
+                        Song: {p.title} ({p.artist || "Unknown Artist"})
+                        {p.moods?.length ? ` • Proposed moods: ${p.moods.join(", ")}` : ""}
+                        {p.language ? ` • Proposed language: ${p.language}` : ""}
+                      </div>
+                    )}
+                  </div>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={isBusy || isDone}
+                      onClick={() => onResumeApproval(pa, "approve")}
+                    >
+                      <Check size={13} />
+                      <span>{isBusy ? "Applying..." : "Approve"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy || isDone}
+                      onClick={() => onResumeApproval(pa, "reject")}
+                    >
+                      Reject
+                    </button>
+                  </div>
                 </div>
-                <div className="button-row">
-                  <button type="button" className="primary" onClick={() => onResumeApproval(pa, "approve")}>
-                    <Check size={13} />
-                    <span>Approve</span>
-                  </button>
-                  <button type="button" onClick={() => onResumeApproval(pa, "reject")}>
-                    Reject
-                  </button>
-                  <button type="button" onClick={() => onResumeApproval(pa, "alternatives")}>
-                    Alternatives
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         {messages.length === 0 ? (
@@ -494,6 +519,137 @@ export function CommandCenter({
                           </button>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {res && res.pending_approval && onResumeApproval && (
+                    <div
+                      className="banner"
+                      style={{ marginTop: 10, border: "1px solid var(--ai-accent, #8b5cf6)" }}
+                      data-testid="inline-approval-card"
+                    >
+                      {(() => {
+                        const ap = res.pending_approval!;
+                        const isBusy = resolvingApprovalIds.has(res.run_id);
+                        const isDone = resolvedApprovalIds.has(res.run_id);
+                        const runObj: PendingApprovalRun = {
+                          run_id: res.run_id,
+                          thread_id: res.thread_id,
+                          original_goal: res.activity.goal_description,
+                          current_goal: res.activity.goal_description,
+                          execution_status: res.activity.execution_status,
+                          iteration_count: res.activity.iterations,
+                          pending_approval: ap,
+                          updated_at: new Date().toISOString(),
+                        };
+                        return (
+                          <>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <strong>Approval Required ({ap.operation_type.replace(/_/g, " ")})</strong>
+                              {isDone && <span className="status-pill ready">Resolved</span>}
+                            </div>
+                            {ap.title && (
+                              <div className="muted" style={{ marginTop: 4 }}>
+                                <strong>Track:</strong> {ap.title} — {ap.artist || "Unknown Artist"}
+                              </div>
+                            )}
+                            {ap.playlist_name && (
+                              <div className="muted" style={{ marginTop: 4 }}>
+                                <strong>Playlist:</strong> {ap.playlist_name} ({ap.track_ids?.length ?? 0} track(s), mode: {ap.storage_mode || "reference"})
+                              </div>
+                            )}
+                            {ap.existing_moods && (
+                              <div className="muted">
+                                <strong>Existing moods:</strong> {ap.existing_moods.length > 0 ? ap.existing_moods.join(", ") : "None"}
+                              </div>
+                            )}
+                            {ap.moods && (
+                              <div className="muted">
+                                <strong>Proposed moods:</strong> {ap.moods.join(", ")}
+                              </div>
+                            )}
+                            {ap.existing_language && (
+                              <div className="muted">
+                                <strong>Existing language:</strong> {ap.existing_language}
+                              </div>
+                            )}
+                            {ap.language && (
+                              <div className="muted">
+                                <strong>Proposed language:</strong> {ap.language}
+                              </div>
+                            )}
+                            {ap.consequences && (
+                              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                                {ap.consequences}
+                              </div>
+                            )}
+
+                            {modifyingApprovalRunId === res.run_id && (
+                              <div className="filters-row" style={{ marginTop: 8, padding: 0, borderBottom: "none" }}>
+                                <input
+                                  type="text"
+                                  aria-label="Modify proposed value"
+                                  placeholder={ap.operation_type === "update_track_language" ? "Enter language" : "Comma-separated moods"}
+                                  value={modifyDraftValue}
+                                  onChange={(e) => setModifyDraftValue(e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="primary"
+                                  disabled={isBusy || isDone || !modifyDraftValue.trim()}
+                                  onClick={() => {
+                                    if (ap.operation_type === "update_track_language") {
+                                      onResumeApproval(runObj, "modify", { modifiedLanguage: modifyDraftValue.trim() });
+                                    } else {
+                                      onResumeApproval(runObj, "modify", {
+                                        modifiedMoods: modifyDraftValue.split(",").map((s) => s.trim()).filter(Boolean),
+                                      });
+                                    }
+                                    setModifyingApprovalRunId(null);
+                                  }}
+                                >
+                                  Apply Modified
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="button-row" style={{ marginTop: 8 }}>
+                              <button
+                                type="button"
+                                className="primary"
+                                disabled={isBusy || isDone}
+                                onClick={() => onResumeApproval(runObj, "approve")}
+                              >
+                                <Check size={13} />
+                                <span>{isBusy ? "Applying..." : "Approve"}</span>
+                              </button>
+                              {(ap.operation_type === "update_track_mood" || ap.operation_type === "update_track_language") && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy || isDone}
+                                  onClick={() => {
+                                    setModifyingApprovalRunId(res.run_id);
+                                    setModifyDraftValue(
+                                      ap.operation_type === "update_track_language"
+                                        ? ap.language || ""
+                                        : (ap.moods || []).join(", ")
+                                    );
+                                  }}
+                                >
+                                  Modify
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy || isDone}
+                                onClick={() => onResumeApproval(runObj, "reject")}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
 

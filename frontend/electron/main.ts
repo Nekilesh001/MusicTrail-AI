@@ -754,12 +754,14 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("musictrail:resumeAgentRun", async (event, args: unknown) => {
     validateSender(event);
-    const { threadId, runId, decision, allowReplace, rejectedTrackIds } = (args || {}) as {
+    const { threadId, runId, decision, allowReplace, rejectedTrackIds, modifiedMoods, modifiedLanguage } = (args || {}) as {
       threadId?: unknown;
       runId?: unknown;
       decision?: unknown;
       allowReplace?: unknown;
       rejectedTrackIds?: unknown;
+      modifiedMoods?: unknown;
+      modifiedLanguage?: unknown;
     };
     if (typeof threadId !== "string" || typeof runId !== "string" || typeof decision !== "string") {
       throw new Error("Invalid agent resume payload.");
@@ -772,6 +774,10 @@ function registerIpcHandlers(): void {
       rejected_track_ids: Array.isArray(rejectedTrackIds)
         ? rejectedTrackIds.filter((id): id is string => typeof id === "string")
         : [],
+      modified_moods: Array.isArray(modifiedMoods)
+        ? modifiedMoods.filter((m): m is string => typeof m === "string")
+        : [],
+      modified_language: typeof modifiedLanguage === "string" ? modifiedLanguage : undefined,
     });
   });
 

@@ -53,6 +53,26 @@ export interface ConversationItem {
   is_active: number;
 }
 
+export interface PendingApprovalPayload {
+  proposal_id: string;
+  operation_type: string;
+  track_id?: string;
+  title?: string;
+  artist?: string;
+  existing_moods?: string[];
+  moods?: string[];
+  excluded_moods?: string[];
+  existing_language?: string;
+  language?: string;
+  language_code?: string;
+  playlist_name?: string;
+  track_ids?: string[];
+  destination?: string;
+  storage_mode?: PlaylistStorageMode;
+  existing_conflict?: boolean;
+  consequences?: string;
+}
+
 export interface PendingApprovalRun {
   run_id: string;
   thread_id: string;
@@ -60,7 +80,8 @@ export interface PendingApprovalRun {
   current_goal: string;
   execution_status: string;
   iteration_count: number;
-  pending_approval_json: string | null;
+  pending_approval_json?: string | null;
+  pending_approval?: PendingApprovalPayload | null;
   updated_at: string;
 }
 
@@ -202,6 +223,7 @@ export interface AgentRunResult {
     track_ids: string[];
     target_count: number;
   } | null;
+  pending_approval?: PendingApprovalPayload | null;
   clarification_options: string[];
   clarification_actions?: Array<{ action: string; label: string }>;
   activity: {
@@ -391,6 +413,8 @@ export interface MusicTrailAPI {
     decision: "approve" | "reject" | "modify" | "cancel" | "alternatives";
     allowReplace?: boolean;
     rejectedTrackIds?: string[];
+    modifiedMoods?: string[];
+    modifiedLanguage?: string;
   }) => Promise<{
     thread_id: string;
     run_id: string;
