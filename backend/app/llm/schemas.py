@@ -169,6 +169,7 @@ class CreatePlaylistParams(BaseModel):
     mood: StrictStr | None = Field(default=None, min_length=1, max_length=100)
     language: StrictStr | None = Field(default=None, min_length=1, max_length=100)
     target_count: StrictInt | None = Field(default=None, ge=1, le=500)
+    storage_mode: Literal["reference", "physical_folder"] | None = Field(default=None)
 
     @field_validator("playlist_name")
     @classmethod

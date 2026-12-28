@@ -230,10 +230,82 @@ def _apply_migration_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_migration_v4(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS bulk_batches (
+            batch_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            input_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS bulk_batch_items (
+            item_id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            artist TEXT,
+            status TEXT NOT NULL,
+            matched_track_ids_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT,
+            position INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (batch_id) REFERENCES bulk_batches(batch_id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_bulk_items_batch
+            ON bulk_batch_items (batch_id, position);
+
+        CREATE TABLE IF NOT EXISTS inbox_items (
+            inbox_id TEXT PRIMARY KEY,
+            library_id INTEGER,
+            file_path TEXT NOT NULL UNIQUE,
+            file_hash TEXT,
+            title TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            album TEXT NOT NULL,
+            fmt TEXT NOT NULL,
+            duration_sec REAL NOT NULL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'unorganized',
+            source_type TEXT NOT NULL DEFAULT 'local_drop',
+            imported_at TEXT NOT NULL,
+            assigned_playlists_json TEXT NOT NULL DEFAULT '[]'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inbox_imported
+            ON inbox_items (imported_at DESC);
+
+        CREATE TABLE IF NOT EXISTS organization_history (
+            op_id TEXT PRIMARY KEY,
+            inbox_id TEXT,
+            library_id INTEGER NOT NULL,
+            strategy TEXT NOT NULL,
+            original_path TEXT NOT NULL,
+            proposed_path TEXT NOT NULL,
+            playlist_assignments_json TEXT NOT NULL DEFAULT '[]',
+            storage_mode TEXT NOT NULL DEFAULT 'reference',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS metadata_cache (
+            cache_key TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+
+
 MIGRATIONS: list[tuple[int, str, Any]] = [
     (1, "Baseline libraries, tracks, playlists, proposals, preferences, threads", _apply_migration_v1),
     (2, "Music intelligence audio features, mood classifications, and activity tags", _apply_migration_v2),
     (3, "Personalization feedback, preferences, conversations, agent runs, and receipts", _apply_migration_v3),
+    (4, "Bulk song batches, Music Inbox, organization history, and metadata cache", _apply_migration_v4),
 ]
 
 
@@ -1020,6 +1092,11 @@ def upsert_agent_run(conn: sqlite3.Connection, run_data: dict[str, Any]) -> None
     conn.commit()
 
 
+def get_agent_run(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM agent_runs WHERE run_id = ?", (run_id,)).fetchone()
+    return dict(row) if row else None
+
+
 def list_pending_approval_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
@@ -1070,6 +1147,217 @@ def record_execution_receipt(
     row = conn.execute("SELECT * FROM execution_receipts WHERE receipt_id = ?", (receipt_id,)).fetchone()
     assert row is not None
     return dict(row)
+
+
+# --- Milestone B: Bulk Batches, Inbox, Organization, Metadata Cache ---
+
+
+def create_bulk_batch(
+    conn: sqlite3.Connection,
+    *,
+    batch_id: str,
+    thread_id: str,
+    input_type: str,
+    items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO bulk_batches (batch_id, thread_id, input_type, status, created_at, updated_at)
+        VALUES (?, ?, ?, 'pending', ?, ?)
+        """,
+        (batch_id, thread_id, input_type, now, now),
+    )
+    for idx, item in enumerate(items):
+        conn.execute(
+            """
+            INSERT INTO bulk_batch_items (
+                item_id, batch_id, title, artist, status, matched_track_ids_json, notes, position, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item["item_id"],
+                batch_id,
+                item["title"],
+                item.get("artist"),
+                item.get("status", "pending"),
+                json.dumps(item.get("matched_track_ids", [])),
+                item.get("notes"),
+                idx,
+                now,
+            ),
+        )
+    conn.commit()
+    return get_bulk_batch(conn, batch_id)  # type: ignore[return-value]
+
+
+def get_bulk_batch(conn: sqlite3.Connection, batch_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM bulk_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+    if not row:
+        return None
+    item_rows = conn.execute(
+        "SELECT * FROM bulk_batch_items WHERE batch_id = ? ORDER BY position ASC",
+        (batch_id,),
+    ).fetchall()
+    items = []
+    for ir in item_rows:
+        d = dict(ir)
+        d["matched_track_ids"] = json.loads(d.pop("matched_track_ids_json"))
+        items.append(d)
+    return {**dict(row), "items": items}
+
+
+def list_bulk_batches(conn: sqlite3.Connection, thread_id: str | None = None) -> list[dict[str, Any]]:
+    if thread_id:
+        rows = conn.execute(
+            "SELECT batch_id FROM bulk_batches WHERE thread_id = ? ORDER BY updated_at DESC",
+            (thread_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT batch_id FROM bulk_batches ORDER BY updated_at DESC").fetchall()
+    return [b for r in rows if (b := get_bulk_batch(conn, str(r["batch_id"]))) is not None]
+
+
+def update_bulk_batch_item(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    title: str | None = None,
+    artist: str | None = None,
+    status: str | None = None,
+    matched_track_ids: list[str] | None = None,
+    notes: str | None = None,
+) -> None:
+    row = conn.execute("SELECT * FROM bulk_batch_items WHERE item_id = ?", (item_id,)).fetchone()
+    if not row:
+        return
+    now = utc_now_iso()
+    conn.execute(
+        """
+        UPDATE bulk_batch_items
+        SET title = ?, artist = ?, status = ?, matched_track_ids_json = ?, notes = ?, updated_at = ?
+        WHERE item_id = ?
+        """,
+        (
+            title if title is not None else row["title"],
+            artist if artist is not None else row["artist"],
+            status if status is not None else row["status"],
+            json.dumps(matched_track_ids) if matched_track_ids is not None else row["matched_track_ids_json"],
+            notes if notes is not None else row["notes"],
+            now,
+            item_id,
+        ),
+    )
+    conn.execute("UPDATE bulk_batches SET updated_at = ? WHERE batch_id = ?", (now, row["batch_id"]))
+    conn.commit()
+
+
+def delete_bulk_batch_item(conn: sqlite3.Connection, item_id: str) -> None:
+    conn.execute("DELETE FROM bulk_batch_items WHERE item_id = ?", (item_id,))
+    conn.commit()
+
+
+def upsert_inbox_item(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str, Any]:
+    now = item.get("imported_at") or utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO inbox_items (
+            inbox_id, library_id, file_path, file_hash, title, artist, album, fmt,
+            duration_sec, status, source_type, imported_at, assigned_playlists_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(file_path) DO UPDATE SET
+            file_hash = excluded.file_hash,
+            title = excluded.title,
+            artist = excluded.artist,
+            album = excluded.album,
+            status = excluded.status,
+            assigned_playlists_json = excluded.assigned_playlists_json
+        """,
+        (
+            item["inbox_id"],
+            item.get("library_id"),
+            item["file_path"],
+            item.get("file_hash"),
+            item["title"],
+            item["artist"],
+            item["album"],
+            item["fmt"],
+            float(item.get("duration_sec", 0.0)),
+            item.get("status", "unorganized"),
+            item.get("source_type", "local_drop"),
+            now,
+            json.dumps(item.get("assigned_playlists", [])),
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM inbox_items WHERE file_path = ?", (item["file_path"],)).fetchone()
+    assert row is not None
+    d = dict(row)
+    d["assigned_playlists"] = json.loads(d.pop("assigned_playlists_json"))
+    return d
+
+
+def list_inbox_items(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    if status:
+        rows = conn.execute(
+            "SELECT * FROM inbox_items WHERE status = ? ORDER BY imported_at DESC LIMIT ?",
+            (status, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM inbox_items ORDER BY imported_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["assigned_playlists"] = json.loads(d.pop("assigned_playlists_json"))
+        out.append(d)
+    return out
+
+
+def get_metadata_cache(conn: sqlite3.Connection, cache_key: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT payload_json, expires_at FROM metadata_cache WHERE cache_key = ?",
+        (cache_key,),
+    ).fetchone()
+    if not row:
+        return None
+    if str(row["expires_at"]) <= utc_now_iso():
+        conn.execute("DELETE FROM metadata_cache WHERE cache_key = ?", (cache_key,))
+        conn.commit()
+        return None
+    return json.loads(str(row["payload_json"]))
+
+
+def set_metadata_cache(
+    conn: sqlite3.Connection,
+    *,
+    cache_key: str,
+    provider: str,
+    payload: dict[str, Any],
+    ttl_seconds: int = 3600,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(seconds=ttl_seconds)).isoformat()
+    conn.execute(
+        """
+        INSERT INTO metadata_cache (cache_key, provider, payload_json, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            expires_at = excluded.expires_at
+        """,
+        (cache_key, provider, json.dumps(payload), expires, now.isoformat()),
+    )
+    conn.commit()
 
 
 def get_receipt_by_proposal(conn: sqlite3.Connection, proposal_id: str) -> dict[str, Any] | None:

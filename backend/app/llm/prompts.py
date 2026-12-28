@@ -23,7 +23,7 @@ Allowed values for "selected_action":
 1. "search_local_tracks" — parameters: {"artist": str (optional), "query": str (optional), "mood": str (optional), "language": str (optional), "album": str (optional)}
 2. "search_by_mood" — parameters: {"mood": str (optional), "activity": str (optional), "artist": str (optional), "language": str (optional), "excluded_artists": [str] (optional), "preferred_genres": [str] (optional), "limit": int (optional)} (USE THIS for mood, vibe, or activity queries like relaxing, emotional, workout, late-night drive!)
 3. "list_playlists" — parameters: {}
-3. "create_playlist" — parameters: {"playlist_name": str (required), "artist": str (optional), "mood": str (optional), "language": str (optional)}
+3. "create_playlist" — parameters: {"playlist_name": str (required), "artist": str (optional), "mood": str (optional), "language": str (optional), "storage_mode": "reference" | "physical_folder" (optional)}
 4. "play_track" — parameters: {"index": int (1-based index from last_search_results, optional), "track_id": str (optional), "query": str (optional)}
 5. "pause_playback" — parameters: {}
 6. "resume_playback" — parameters: {}

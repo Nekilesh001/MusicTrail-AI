@@ -15,10 +15,12 @@ from langgraph.types import Command, interrupt
 
 from .database import (
     create_playlist_proposal,
+    get_agent_run,
     get_connection,
     get_library_by_id,
     get_library_by_root,
     get_playlist_proposal,
+    get_preferences,
     get_receipt_by_proposal,
     get_track_with_library,
     get_tracks_by_ids,
@@ -442,6 +444,13 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                             step_outcome = f"Recommended {result_count} track(s) matching your mood criteria."
                             assistant_message = f"Found {result_count} track(s) matching your mood request."
                             pending_goal = None
+                            if (
+                                ("playlist" in gs["command"].lower())
+                                and gs["model_decisions_count"] < MAX_MODEL_DECISIONS
+                            ):
+                                wm_state["selected_tracks"] = [str(t["track_id"]) for t in matched_tracks]
+                                needs_followup_turn = True
+                                step_outcome += " Proceeding to prepare playlist."
 
         elif action == "search_local_tracks":
             if query_sig in executed_queries:
@@ -552,6 +561,13 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                             step_outcome = f"Found {result_count} matching track(s) in local library."
                             assistant_message = f"Found {result_count} matching track(s) in your local library."
                             pending_goal = None
+                            if (
+                                ("playlist" in gs["command"].lower())
+                                and gs["model_decisions_count"] < MAX_MODEL_DECISIONS
+                            ):
+                                wm_state["selected_tracks"] = [str(t["track_id"]) for t in matched_tracks]
+                                needs_followup_turn = True
+                                step_outcome += " Proceeding to prepare playlist."
 
         elif action == "select_ranked_tracks":
             valid_by_id = {str(t["track_id"]): t for t in gs["candidate_tracks"]}
@@ -816,11 +832,20 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                 candidate_ids = [str(t["track_id"]) for t in last_results]
 
             if candidate_ids:
+                cmd_lower = gs["command"].lower()
+                inferred_mode = params.get("storage_mode")
+                if not inferred_mode and ("physical" in cmd_lower or "playlist folder" in cmd_lower):
+                    inferred_mode = "physical_folder"
+                if not inferred_mode:
+                    with get_connection(db_path) as conn:
+                        inferred_mode = get_preferences(conn).get("preferred_storage_mode")
+                storage_mode = "physical_folder" if inferred_mode == "physical_folder" else "reference"
+
                 proposal_req = {
                     "name": pl_name,
                     "track_ids": candidate_ids,
                     "target_count": decision.target_count or len(candidate_ids),
-                    "storage_mode": "reference",
+                    "storage_mode": storage_mode,
                 }
                 if gs["root_path"] and gs["root_path"].strip():
                     resolved_root = str(Path(gs["root_path"]).resolve())
@@ -835,7 +860,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                     safe_name,
                                     tracks_for_pl,
                                     decision.target_count or len(tracks_for_pl),
-                                    storage_mode="reference",
+                                    storage_mode=storage_mode,
                                     include_m3u8=True,
                                 )
                                 proposal_id = uuid.uuid4().hex
@@ -963,14 +988,30 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                     proposal = get_playlist_proposal(conn, proposal_id)
                     if not proposal or proposal["status"] != "pending" or proposal.get("consumed_at"):
                         raise ValueError("Proposal is not pending or was already consumed.")
+                    expires_at = proposal.get("expires_at")
+                    if expires_at and datetime.fromisoformat(str(expires_at)) <= datetime.now(timezone.utc):
+                        update_playlist_proposal_status(conn, proposal_id, "expired")
+                        raise ValueError("Proposal has expired. Please generate a fresh preview.")
                     lib = get_library_by_id(conn, int(proposal["library_id"]))
                     if not lib:
                         raise ValueError("Library no longer exists.")
                     resolved_root = Path(lib["root_path"]).resolve()
                     safe_name = validate_playlist_name(str(proposal["playlist_name"]))
                     track_ids = json.loads(str(proposal["track_ids_json"]))
-                    tracks_for_pl = get_tracks_by_ids(conn, int(lib["id"]), track_ids)
+                    if pending.get("track_ids") and list(pending["track_ids"]) != list(track_ids):
+                        raise ValueError("Proposal track selection mismatch.")
                     storage_mode = str(proposal.get("storage_mode") or "reference")
+                    if pending.get("storage_mode") and pending["storage_mode"] != storage_mode:
+                        raise ValueError("Proposal storage mode mismatch.")
+                    if pending.get("destination") and pending["destination"] != proposal.get("destination_rel_path"):
+                        raise ValueError("Proposal destination mismatch.")
+                    tracks_for_pl = get_tracks_by_ids(conn, int(lib["id"]), track_ids)
+                    if len(tracks_for_pl) != len(track_ids):
+                        raise ValueError("One or more proposed tracks are no longer in the library.")
+                    for tr in tracks_for_pl:
+                        src_file = (resolved_root / str(tr["rel_path"])).resolve()
+                        if not src_file.is_file():
+                            raise ValueError(f"Source audio file is missing on disk: {tr['rel_path']}")
                     _, _, _, dest_path = resolve_safe_playlist_destination(
                         resolved_root, safe_name, storage_mode=storage_mode
                     )
@@ -1259,7 +1300,24 @@ def resume_agent_run(
     rejected_track_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Resume an interrupted LangGraph HITL run using Command(resume=...)."""
-    # Provider is not needed to resume apply_proposal/reject/cancel, only if re-entering decide
+    with get_connection(db_path) as conn:
+        run_row = get_agent_run(conn, run_id)
+        if not run_row:
+            raise ValueError(f"Agent run '{run_id}' was not found.")
+        if str(run_row["thread_id"]) != thread_id:
+            raise ValueError("Thread ID does not match the pending agent run.")
+        if str(run_row["execution_status"]) != "awaiting_human_approval":
+            raise ValueError(
+                f"Agent run '{run_id}' is not awaiting approval (status: {run_row['execution_status']})."
+            )
+        pending_raw = run_row.get("pending_approval_json")
+        if not pending_raw:
+            raise ValueError("No pending approval payload is stored for this run.")
+        pending_obj = json.loads(str(pending_raw))
+        prop_id = str(pending_obj.get("proposal_id") or "")
+        if prop_id and get_receipt_by_proposal(conn, prop_id):
+            raise ValueError("This proposal has already been executed (duplicate approval blocked).")
+
     class _DummyProvider(LLMProvider):
         provider_name = "groq"
         model = "resume"
