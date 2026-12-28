@@ -178,6 +178,8 @@ class AgentContinueRequest(BaseModel):
         "accept_available_results",
         "include_related_moods",
         "include_unknown_language",
+        "drop_language",
+        "reduce_count",
         "cancel_request",
     ]
     updated_criteria: dict[str, Any] | None = Field(default=None)

@@ -61,15 +61,18 @@ def test_english_without_path_hint_and_unknown_language_handling(tmp_path: Path)
         rec_en_rom = recommend_tracks(conn, library_id=lib_id, language="English", mood="Romantic", limit=5)
         assert rec_en_rom["matched_count"] == 1
 
-        # Include unknown-language tracks separately when explicitly requested
+        # Include unknown-language tracks separately when explicitly requested (independent of include_related_moods)
         rec_with_unk = recommend_tracks(
             conn,
             library_id=lib_id,
             language="English",
             include_unknown_language=True,
+            include_related_moods=False,
             limit=5,
         )
-        assert len(rec_with_unk["related_suggestions"]) == 1
+        assert len(rec_with_unk["matches"]) == 2
+        assert rec_with_unk["matches"][0]["language"] == "English"
+        assert rec_with_unk["matches"][1]["language"] == "Unknown"
 
 
 def test_synonym_normalization_zero_evidence_and_exclusions(tmp_path: Path) -> None:
@@ -134,24 +137,65 @@ def test_contextual_continuation_preserve_and_stale_rejection(tmp_path: Path) ->
     assert res["activity"]["execution_status"] == "insufficient_results"
     run_id = res["run_id"]
 
-    # Relax constraints preserves mood=Relaxing and language=English while enabling related moods (Peaceful -> Relaxing)
-    cont = continue_agent_search(
+    # 1. Relax constraints presents explicit choices without silently relaxing multiple constraints
+    relax_menu = continue_agent_search(
         db_path=db_path,
         thread_id="cont-thread",
         run_id=run_id,
         action="relax_constraints",
     )
-    assert cont["execution_status"] == "completed"
-    assert len(cont["tracks"]) == 1
-    assert cont["preserved_criteria"]["language"] == "English"
+    assert relax_menu["execution_status"] == "clarification_needed"
+    assert relax_menu["goal_satisfied"] is False
+    action_ids = [a["action"] for a in relax_menu["clarification_actions"]]
+    assert "include_related_moods" in action_ids
+    assert "include_unknown_language" in action_ids
+    assert "drop_language" in action_ids
+    assert "reduce_count" in action_ids
+    next_run_id = relax_menu["run_id"]
+    assert next_run_id != run_id
+
+    # Old run_id must be rejected as stale
+    with pytest.raises(ValueError, match="stale"):
+        continue_agent_search(
+            db_path=db_path,
+            thread_id="cont-thread",
+            run_id=run_id,
+            action="include_related_moods",
+        )
+
+    # 2. Choosing include_related_moods finds 1 of 5 -> still insufficient_results (remaining_count=4)
+    cont_rel = continue_agent_search(
+        db_path=db_path,
+        thread_id="cont-thread",
+        run_id=next_run_id,
+        action="include_related_moods",
+    )
+    assert cont_rel["execution_status"] == "insufficient_results"
+    assert cont_rel["goal_satisfied"] is False
+    assert cont_rel["activity"]["requested_count"] == 5
+    assert cont_rel["activity"]["matched_count"] == 1
+    assert cont_rel["activity"]["remaining_count"] == 4
+    assert len(cont_rel["tracks"]) == 1
+    next_run_id_2 = cont_rel["run_id"]
+
+    # 3. Explicitly accepting available partial results completes the goal
+    accepted = continue_agent_search(
+        db_path=db_path,
+        thread_id="cont-thread",
+        run_id=next_run_id_2,
+        action="accept_available_results",
+    )
+    assert accepted["execution_status"] == "completed"
+    assert accepted["goal_satisfied"] is True
+    assert len(accepted["tracks"]) == 1
 
     # Reusing consumed continuation must be rejected as stale
     with pytest.raises(ValueError, match="stale"):
         continue_agent_search(
             db_path=db_path,
             thread_id="cont-thread",
-            run_id=run_id,
-            action="relax_constraints",
+            run_id=next_run_id_2,
+            action="accept_available_results",
         )
 
 
@@ -280,3 +324,78 @@ def test_llm_enrichment_offline_fallback_and_telegram_polling(tmp_path: Path, mo
     assert count == 1
     assert len(sent) == 1
     assert "MusicTrail AI is online" in sent[0]
+
+
+def test_artist_search_insufficient_accept_and_separate_cloud_cache(tmp_path: Path) -> None:
+    db_path, lib_root, lib_id = _setup_library(tmp_path, count=2)
+    svc = MusicAnalysisService(db_path)
+
+    # First local-only analysis
+    st_local = svc.run_sync(library_id=lib_id, mode="all", cloud_enrichment=False)
+    assert st_local["completed_count"] == 2
+    assert st_local["cloud_enriched_count"] == 0
+
+    # Enabling cloud enrichment afterward enriches cached tracks without re-extracting audio
+    class _EnrichProvider:
+        def complete_json(self, **_kw: Any) -> str:
+            with get_connection(db_path) as conn:
+                tids = [str(r["track_id"]) for r in conn.execute("SELECT track_id FROM tracks").fetchall()]
+            return json.dumps(
+                {
+                    "tracks": [
+                        {
+                            "track_id": tid,
+                            "language": "English",
+                            "primary_mood": "Dreamy",
+                            "secondary_moods": [],
+                            "genre": "Ambient",
+                            "activities": ["Study"],
+                            "evidence_summary": "Cloud metadata estimate",
+                        }
+                        for tid in tids
+                    ]
+                }
+            )
+
+    st_cloud1 = svc.run_sync(library_id=lib_id, mode="all", cloud_enrichment=True, provider=_EnrichProvider())
+    assert st_cloud1["cached_count"] == 2
+    assert st_cloud1["cloud_enriched_count"] == 2
+    assert st_cloud1["cloud_cached_count"] == 0
+
+    # Second cloud run skips already-enriched tracks
+    st_cloud2 = svc.run_sync(library_id=lib_id, mode="all", cloud_enrichment=True, provider=_EnrichProvider())
+    assert st_cloud2["cloud_cached_count"] == 2
+    assert st_cloud2["cloud_enriched_count"] == 0
+
+    # Artist search with insufficient results (asks for 5 when 2 exist) -> accept partial results
+    p_art = ScriptedProvider(
+        [
+            {
+                "user_intent": "Find 5 songs by Unknown Artist",
+                "selected_action": "search_local_tracks",
+                "parameters": {"artist": "Unknown Artist"},
+                "goal_description": "Find 5 songs by Unknown Artist",
+                "target_count": 5,
+                "explanation": "Searching local tracks.",
+            }
+        ]
+    )
+    res_art = run_agent_command(
+        db_path=db_path,
+        provider=p_art,
+        command="Find 5 songs by Unknown Artist",
+        thread_id="art-short",
+        root_path=str(lib_root),
+    )
+    assert res_art["activity"]["execution_status"] == "insufficient_results"
+    assert any(a["action"] == "accept_available_results" for a in res_art["clarification_actions"])
+
+    acc = continue_agent_search(
+        db_path=db_path,
+        thread_id="art-short",
+        run_id=res_art["run_id"],
+        action="accept_available_results",
+    )
+    assert acc["execution_status"] == "completed"
+    assert acc["goal_satisfied"] is True
+    assert len(acc["tracks"]) == 2

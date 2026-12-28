@@ -191,6 +191,8 @@ class AnalysisProgress(BaseModel):
     total_tracks: int = 0
     completed_count: int = 0
     cached_count: int = 0
+    cloud_enriched_count: int = 0
+    cloud_cached_count: int = 0
     pending_count: int = 0
     failed_count: int = 0
     current_track_id: str | None = None

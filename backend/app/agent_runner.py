@@ -90,6 +90,7 @@ class AgentGraphState(TypedDict):
     goal_satisfied: bool
     execution_status: str
     clarification_options: list[str]
+    clarification_actions: list[dict[str, str]]
     executed_queries: list[str]
     pending_approval: dict[str, Any] | None
     approval_decision: dict[str, Any] | None
@@ -401,6 +402,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
         execution_status = "completed"
         assistant_message = decision.explanation
         clarification_options: list[str] = []
+        clarification_actions: list[dict[str, str]] = []
         needs_followup_turn = False
         made_progress = False
         step_outcome = "Completed"
@@ -478,6 +480,11 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                 "Change mood or criteria",
                                 "Cancel the request",
                             ]
+                            clarification_actions = [
+                                {"action": "analyze_library", "label": "Analyze library in Settings"},
+                                {"action": "change_search_criteria", "label": "Change mood or criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
+                            ]
                             save_agent_search_context(
                                 conn,
                                 run_id=gs["run_id"],
@@ -511,8 +518,17 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                 "Change search criteria",
                                 "Cancel the request",
                             ]
+                            clarification_actions = [
+                                {"action": "relax_constraints", "label": "Relax constraints"},
+                                {"action": "change_search_criteria", "label": "Change search criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
+                            ]
                             if rec.get("unknown_language_count"):
                                 clarification_options.insert(0, "Include unknown-language tracks")
+                                clarification_actions.insert(
+                                    0,
+                                    {"action": "include_unknown_language", "label": "Include unknown-language tracks"},
+                                )
                             save_agent_search_context(
                                 conn,
                                 run_id=gs["run_id"],
@@ -539,8 +555,15 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                             )
                             clarification_options = [
                                 "Accept available results",
+                                "Relax constraints",
                                 "Change search criteria",
                                 "Cancel the request",
+                            ]
+                            clarification_actions = [
+                                {"action": "accept_available_results", "label": "Accept available results"},
+                                {"action": "relax_constraints", "label": "Relax constraints"},
+                                {"action": "change_search_criteria", "label": "Change search criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
                             ]
                             save_agent_search_context(
                                 conn,
@@ -662,6 +685,28 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                 "Change search criteria",
                                 "Cancel the request",
                             ]
+                            clarification_actions = [
+                                {"action": "change_search_criteria", "label": "Change search criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
+                            ]
+                            with get_connection(db_path) as conn:
+                                save_agent_search_context(
+                                    conn,
+                                    run_id=gs["run_id"],
+                                    thread_id=gs["thread_id"],
+                                    context={
+                                        "original_goal": decision.goal_description,
+                                        "mood": params.get("mood"),
+                                        "activity": None,
+                                        "artist": params.get("artist"),
+                                        "language": params.get("language"),
+                                        "requested_count": requested_count or 5,
+                                        "excluded_artists": [],
+                                        "rejected_track_ids": wm_state.get("rejected_tracks", []),
+                                        "previous_results": [],
+                                        "root_path": gs["root_path"],
+                                    },
+                                )
                         elif requested_count is not None and result_count < requested_count:
                             execution_status = "insufficient_results"
                             step_outcome = f"Found {result_count} of {requested_count} requested track(s) ({remaining_count} short)."
@@ -672,10 +717,34 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                             )
                             clarification_options = [
                                 "Accept available results",
+                                "Relax constraints",
                                 "Change search criteria",
-                                "Include similar artists (when online discovery is available)",
                                 "Cancel the request",
                             ]
+                            clarification_actions = [
+                                {"action": "accept_available_results", "label": "Accept available results"},
+                                {"action": "relax_constraints", "label": "Relax constraints"},
+                                {"action": "change_search_criteria", "label": "Change search criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
+                            ]
+                            with get_connection(db_path) as conn:
+                                save_agent_search_context(
+                                    conn,
+                                    run_id=gs["run_id"],
+                                    thread_id=gs["thread_id"],
+                                    context={
+                                        "original_goal": decision.goal_description,
+                                        "mood": params.get("mood"),
+                                        "activity": None,
+                                        "artist": params.get("artist"),
+                                        "language": params.get("language"),
+                                        "requested_count": requested_count,
+                                        "excluded_artists": [],
+                                        "rejected_track_ids": wm_state.get("rejected_tracks", []),
+                                        "previous_results": [str(t["track_id"]) for t in found],
+                                        "root_path": gs["root_path"],
+                                    },
+                                )
                             pending_goal = {
                                 "goal": decision.goal_description,
                                 "requested_count": requested_count,
@@ -1249,6 +1318,7 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
             "execution_status": execution_status,
             "assistant_message": assistant_message,
             "clarification_options": clarification_options,
+            "clarification_actions": clarification_actions,
             "needs_followup_turn": needs_followup_turn,
             "consecutive_no_progress": next_no_progress,
             "executed_queries": executed_queries,
@@ -1541,6 +1611,7 @@ def run_agent_command(
         "goal_satisfied": False,
         "execution_status": "completed",
         "clarification_options": [],
+        "clarification_actions": [],
         "executed_queries": [],
         "pending_approval": None,
         "approval_decision": None,
@@ -1616,6 +1687,7 @@ def run_agent_command(
         "playlist_proposal_request": final_gs["playlist_proposal_request"],
         "pending_approval": final_gs.get("pending_approval"),
         "clarification_options": final_gs["clarification_options"],
+        "clarification_actions": final_gs.get("clarification_actions", []),
         "activity": {
             **meta,
             "execution_status": final_gs["execution_status"],
@@ -1843,34 +1915,85 @@ def continue_agent_search(
         if str(ctx_row["status"]) != "active":
             raise ValueError(f"Continuation for run '{run_id}' is stale or already {ctx_row['status']}.")
 
-        ctx = dict(ctx_row["context"])
-        if action == "cancel_request":
-            update_agent_search_context_status(conn, run_id, "cancelled")
+        def _build_full_response(
+            *,
+            resp_run_id: str,
+            status_str: str,
+            satisfied: bool,
+            tracks_out: list[dict[str, Any]],
+            msg: str,
+            req_cnt: int | None,
+            mat_cnt: int | None,
+            rem_cnt: int | None,
+            actions_out: list[dict[str, str]],
+            step_tool: str,
+            params_out: dict[str, Any],
+        ) -> dict[str, Any]:
             return {
                 "thread_id": thread_id,
-                "run_id": run_id,
+                "run_id": resp_run_id,
                 "action": action,
-                "execution_status": "cancelled",
-                "goal_satisfied": False,
-                "tracks": [],
-                "assistant_message": "Search request cancelled.",
-                "clarification_options": [],
+                "provider": "groq",
+                "model": "continuation",
+                "assistant_message": msg,
+                "tracks": tracks_out,
+                "playlists": [],
+                "playback_command": None,
+                "selected_track_ids": [str(t["track_id"]) for t in tracks_out],
+                "playlist_proposal_request": None,
+                "clarification_options": [a["label"] for a in actions_out],
+                "clarification_actions": actions_out,
+                "preserved_criteria": params_out,
+                "execution_status": status_str,
+                "goal_satisfied": satisfied,
+                "activity": {
+                    "user_intent": str(ctx.get("original_goal") or action),
+                    "selected_action": step_tool,
+                    "parameters": params_out,
+                    "goal_description": str(ctx.get("original_goal") or action),
+                    "target_count": req_cnt,
+                    "explanation": msg,
+                    "requires_human_approval": False,
+                    "action_status": "ready_for_preview",
+                    "is_implemented": True,
+                    "execution_status": status_str,
+                    "iterations": int(ctx.get("step_count", 1)),
+                    "steps": [
+                        {
+                            "iteration": int(ctx.get("step_count", 1)),
+                            "tool": step_tool,
+                            "parameters": params_out,
+                            "outcome": msg,
+                            "result_count": len(tracks_out),
+                            "status": status_str,
+                            "goal_progress": "Satisfied" if satisfied else status_str,
+                        }
+                    ],
+                    "observations": [msg],
+                    "requested_count": req_cnt,
+                    "matched_count": mat_cnt,
+                    "remaining_count": rem_cnt,
+                    "goal_satisfied": satisfied,
+                },
             }
 
-        if action == "accept_available_results":
-            prev_ids = list(ctx.get("previous_results", []))
-            update_agent_search_context_status(conn, run_id, "consumed")
-            return {
-                "thread_id": thread_id,
-                "run_id": run_id,
-                "action": action,
-                "execution_status": "completed",
-                "goal_satisfied": True,
-                "tracks": [],
-                "accepted_track_ids": prev_ids,
-                "assistant_message": f"Accepted {len(prev_ids)} available track(s).",
-                "clarification_options": [],
-            }
+        ctx = dict(ctx_row["context"])
+        step_count = int(ctx.get("step_count", 1))
+        if action == "cancel_request":
+            update_agent_search_context_status(conn, run_id, "cancelled")
+            return _build_full_response(
+                resp_run_id=run_id,
+                status_str="cancelled",
+                satisfied=False,
+                tracks_out=[],
+                msg="Search request cancelled.",
+                req_cnt=ctx.get("requested_count"),
+                mat_cnt=0,
+                rem_cnt=ctx.get("requested_count"),
+                actions_out=[],
+                step_tool="cancel_request",
+                params_out={},
+            )
 
         root_path = ctx.get("root_path")
         if not root_path:
@@ -1879,21 +2002,75 @@ def continue_agent_search(
         if not lib:
             raise ValueError("Library root is not scanned.")
 
+        if action == "accept_available_results":
+            prev_ids = list(ctx.get("previous_results", []))
+            accepted_tracks = get_tracks_by_ids(conn, int(lib["id"]), prev_ids) if prev_ids else []
+            update_agent_search_context_status(conn, run_id, "consumed")
+            return _build_full_response(
+                resp_run_id=run_id,
+                status_str="completed",
+                satisfied=True,
+                tracks_out=accepted_tracks,
+                msg=f"Accepted {len(accepted_tracks)} available track(s).",
+                req_cnt=len(accepted_tracks),
+                mat_cnt=len(accepted_tracks),
+                rem_cnt=0,
+                actions_out=[],
+                step_tool="accept_available_results",
+                params_out={"accepted_count": len(accepted_tracks)},
+            )
+
+        if step_count >= MAX_MODEL_DECISIONS:
+            update_agent_search_context_status(conn, run_id, "consumed")
+            raise ValueError("Maximum continuation steps reached for this search.")
+
         mood = ctx.get("mood")
         activity = ctx.get("activity")
         artist = ctx.get("artist")
         language = ctx.get("language")
         limit = int(ctx.get("requested_count") or 5)
-        include_related = False
-        include_unknown_lang = False
+        include_related = bool(ctx.get("include_related_moods", False))
+        include_unknown_lang = bool(ctx.get("include_unknown_language", False))
 
         if action == "relax_constraints":
-            include_related = True
-            include_unknown_lang = True
-        elif action == "include_related_moods":
+            update_agent_search_context_status(conn, run_id, "consumed")
+            next_run_id = uuid.uuid4().hex[:12]
+            save_agent_search_context(
+                conn,
+                run_id=next_run_id,
+                thread_id=thread_id,
+                context={**ctx, "parent_run_id": run_id, "step_count": step_count + 1},
+            )
+            relax_choices = [
+                {"action": "include_related_moods", "label": "Include related moods"},
+                {"action": "include_unknown_language", "label": "Include unknown-language tracks"},
+                {"action": "drop_language", "label": "Remove language constraint"},
+                {"action": "reduce_count", "label": "Reduce requested count"},
+                {"action": "cancel_request", "label": "Cancel"},
+            ]
+            return _build_full_response(
+                resp_run_id=next_run_id,
+                status_str="clarification_needed",
+                satisfied=False,
+                tracks_out=[],
+                msg="Choose which constraint to relax while keeping your other search criteria:",
+                req_cnt=limit,
+                mat_cnt=len(ctx.get("previous_results", [])),
+                rem_cnt=max(0, limit - len(ctx.get("previous_results", []))),
+                actions_out=relax_choices,
+                step_tool="relax_constraints",
+                params_out={"mood": mood, "activity": activity, "artist": artist, "language": language, "limit": limit},
+            )
+
+        if action == "include_related_moods":
             include_related = True
         elif action == "include_unknown_language":
             include_unknown_lang = True
+        elif action == "drop_language":
+            language = None
+        elif action == "reduce_count":
+            prev_len = len(ctx.get("previous_results", []))
+            limit = max(1, prev_len if prev_len > 0 else limit - 1)
         elif action == "change_search_criteria" and updated_criteria:
             if "mood" in updated_criteria:
                 mood = updated_criteria["mood"]
@@ -1906,40 +2083,129 @@ def continue_agent_search(
             if "limit" in updated_criteria and updated_criteria["limit"]:
                 limit = int(updated_criteria["limit"])
 
-        rec = recommend_tracks(
-            conn,
-            library_id=int(lib["id"]),
-            mood=mood,
-            activity=activity,
-            artist=artist,
-            language=language,
-            excluded_artists=ctx.get("excluded_artists"),
-            rejected_track_ids=ctx.get("rejected_track_ids"),
-            include_related_moods=include_related,
-            include_unknown_language=include_unknown_lang,
-            limit=limit,
-        )
-        found = rec["matches"]
-        update_agent_search_context_status(conn, run_id, "consumed")
-
-        return {
-            "thread_id": thread_id,
-            "run_id": run_id,
-            "action": action,
-            "execution_status": "completed" if found else "insufficient_results",
-            "goal_satisfied": len(found) > 0,
-            "tracks": found,
-            "preserved_criteria": {
+        executed_queries = list(ctx.get("executed_queries", []))
+        cont_sig = json.dumps(
+            {
                 "mood": mood,
                 "activity": activity,
                 "artist": artist,
                 "language": language,
                 "limit": limit,
+                "include_related": include_related,
+                "include_unknown_lang": include_unknown_lang,
             },
-            "assistant_message": (
-                f"Found {len(found)} track(s) using {action.replace('_', ' ')}."
-                if found
-                else "Still found 0 matching tracks after adjusting constraints."
-            ),
-            "clarification_options": [],
-        }
+            sort_keys=True,
+        )
+        if cont_sig in executed_queries:
+            update_agent_search_context_status(conn, run_id, "consumed")
+            next_run_id = uuid.uuid4().hex[:12]
+            save_agent_search_context(
+                conn,
+                run_id=next_run_id,
+                thread_id=thread_id,
+                context={**ctx, "parent_run_id": run_id, "step_count": step_count + 1, "executed_queries": executed_queries},
+            )
+            return _build_full_response(
+                resp_run_id=next_run_id,
+                status_str="insufficient_results",
+                satisfied=False,
+                tracks_out=[],
+                msg="Skipped duplicate search with identical criteria. Choose another option or change criteria.",
+                req_cnt=limit,
+                mat_cnt=0,
+                rem_cnt=limit,
+                actions_out=[
+                    {"action": "change_search_criteria", "label": "Change search criteria"},
+                    {"action": "cancel_request", "label": "Cancel"},
+                ],
+                step_tool=action,
+                params_out={"mood": mood, "activity": activity, "artist": artist, "language": language, "limit": limit},
+            )
+
+        executed_queries.append(cont_sig)
+        if artist and not mood and not activity and not language:
+            found = query_tracks(conn, int(lib["id"]), artist=artist)[:limit]
+        else:
+            rec = recommend_tracks(
+                conn,
+                library_id=int(lib["id"]),
+                mood=mood,
+                activity=activity,
+                artist=artist,
+                language=language,
+                excluded_artists=ctx.get("excluded_artists"),
+                rejected_track_ids=ctx.get("rejected_track_ids"),
+                include_related_moods=include_related,
+                include_unknown_language=include_unknown_lang,
+                limit=limit,
+            )
+            found = rec["matches"]
+
+        matched_count = len(found)
+        remaining_count = max(0, limit - matched_count)
+        goal_satisfied = matched_count >= limit
+        update_agent_search_context_status(conn, run_id, "consumed")
+
+        if goal_satisfied:
+            return _build_full_response(
+                resp_run_id=run_id,
+                status_str="completed",
+                satisfied=True,
+                tracks_out=found,
+                msg=f"Found {matched_count} of {limit} requested track(s).",
+                req_cnt=limit,
+                mat_cnt=matched_count,
+                rem_cnt=0,
+                actions_out=[],
+                step_tool=action,
+                params_out={"mood": mood, "activity": activity, "artist": artist, "language": language, "limit": limit},
+            )
+
+        next_run_id = uuid.uuid4().hex[:12]
+        save_agent_search_context(
+            conn,
+            run_id=next_run_id,
+            thread_id=thread_id,
+            context={
+                **ctx,
+                "parent_run_id": run_id,
+                "step_count": step_count + 1,
+                "mood": mood,
+                "activity": activity,
+                "artist": artist,
+                "language": language,
+                "requested_count": limit,
+                "include_related_moods": include_related,
+                "include_unknown_language": include_unknown_lang,
+                "executed_queries": executed_queries,
+                "previous_results": [str(t["track_id"]) for t in found],
+            },
+        )
+        next_actions: list[dict[str, str]] = []
+        if matched_count > 0:
+            next_actions.append({"action": "accept_available_results", "label": "Accept available results"})
+        next_actions.extend(
+            [
+                {"action": "relax_constraints", "label": "Relax constraints"},
+                {"action": "change_search_criteria", "label": "Change search criteria"},
+                {"action": "cancel_request", "label": "Cancel"},
+            ]
+        )
+        msg = (
+            f"Found {matched_count} of {limit} requested track(s) ({remaining_count} short) after {action.replace('_', ' ')}."
+            if matched_count > 0
+            else f"Found 0 of {limit} requested track(s) after {action.replace('_', ' ')}."
+        )
+        return _build_full_response(
+            resp_run_id=next_run_id,
+            status_str="insufficient_results",
+            satisfied=False,
+            tracks_out=found,
+            msg=msg,
+            req_cnt=limit,
+            mat_cnt=matched_count,
+            rem_cnt=remaining_count,
+            actions_out=next_actions,
+            step_tool=action,
+            params_out={"mood": mood, "activity": activity, "artist": artist, "language": language, "limit": limit},
+        )

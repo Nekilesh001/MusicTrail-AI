@@ -11,6 +11,7 @@ from app.database import (
     get_library_by_id,
     get_track_audio_features,
     get_track_classifications,
+    mark_track_cloud_enriched,
     query_tracks,
     replace_auto_moods_and_activities,
     upsert_track_audio_features,
@@ -225,6 +226,24 @@ class MusicAnalysisService:
                         and meta_cached.get("fingerprint") == fingerprint
                     )
                 if is_cache_valid:
+                    if cloud_enrichment and provider is not None:
+                        if meta_cached.get("cloud_enriched"):
+                            with self._lock:
+                                self._progress.cloud_cached_count += 1
+                        else:
+                            ext_meta_cached = extract_extended_metadata(file_path)
+                            llm_batch.append(
+                                {
+                                    "track_id": tid,
+                                    "title": tr.get("title"),
+                                    "artist": tr.get("artist"),
+                                    "album": tr.get("album"),
+                                    "genre": ext_meta_cached.get("genre", ""),
+                                    "bpm": cached.get("bpm"),
+                                    "valence_estimate": cached.get("valence_estimate"),
+                                    "arousal_estimate": cached.get("arousal_estimate"),
+                                }
+                            )
                     with self._lock:
                         self._progress.cached_count += 1
                         self._progress.completed_count += 1
@@ -318,16 +337,14 @@ class MusicAnalysisService:
                                         classification_source="llm_enrichment",
                                         user_override=False,
                                     )
-                                if data.get("genre") or data.get("evidence_summary"):
-                                    upsert_track_intelligence_meta(
-                                        conn,
-                                        track_id=tid,
-                                        classification_version=CLASSIFICATION_VERSION,
-                                        fingerprint="",
-                                        primary_mood=data["moods"][0]["mood"] if data.get("moods") else None,
-                                        genre=data.get("genre"),
-                                        evidence_summary=data.get("evidence_summary"),
-                                    )
+                                mark_track_cloud_enriched(
+                                    conn,
+                                    tid,
+                                    genre=data.get("genre"),
+                                    evidence_summary=data.get("evidence_summary"),
+                                )
+                                with self._lock:
+                                    self._progress.cloud_enriched_count += 1
 
             with self._lock:
                 if self._progress.status != "cancelled":

@@ -251,7 +251,12 @@ def recommend_tracks(
 
         if relevance <= 0.0:
             insufficient_evidence.append(item)
-        elif is_unknown_lang_candidate or (mood_norm and is_related_mood and not is_exact_mood):
+        elif is_unknown_lang_candidate:
+            if include_unknown_language:
+                related_suggestions.append(item)
+            else:
+                insufficient_evidence.append(item)
+        elif mood_norm and is_related_mood and not is_exact_mood:
             related_suggestions.append(item)
         elif relevance >= 0.25:
             strong_matches.append(item)
@@ -263,9 +268,13 @@ def recommend_tracks(
     insufficient_evidence.sort(key=lambda x: (-x["score"], x["artist"].lower(), x["title"].lower()))
 
     selected_strong = strong_matches[:limit]
-    if include_related_moods and len(selected_strong) < limit:
-        extra_rel = related_suggestions[: limit - len(selected_strong)]
-        combined_matches = [*selected_strong, *extra_rel]
+    extra_pool = [
+        item
+        for item in related_suggestions
+        if (include_related_moods or (include_unknown_language and item.get("language") == "Unknown"))
+    ]
+    if len(selected_strong) < limit and extra_pool:
+        combined_matches = [*selected_strong, *extra_pool[: limit - len(selected_strong)]]
     else:
         combined_matches = selected_strong
 

@@ -346,12 +346,21 @@ def _apply_migration_v5(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_migration_v6(conn: sqlite3.Connection) -> None:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(track_intelligence_meta)").fetchall()}
+    if "cloud_enriched" not in cols:
+        conn.execute("ALTER TABLE track_intelligence_meta ADD COLUMN cloud_enriched INTEGER NOT NULL DEFAULT 0")
+    if "cloud_enriched_at" not in cols:
+        conn.execute("ALTER TABLE track_intelligence_meta ADD COLUMN cloud_enriched_at TEXT")
+
+
 MIGRATIONS: list[tuple[int, str, Any]] = [
     (1, "Baseline libraries, tracks, playlists, proposals, preferences, threads", _apply_migration_v1),
     (2, "Music intelligence audio features, mood classifications, and activity tags", _apply_migration_v2),
     (3, "Personalization feedback, preferences, conversations, agent runs, and receipts", _apply_migration_v3),
     (4, "Bulk song batches, Music Inbox, organization history, and metadata cache", _apply_migration_v4),
     (5, "Track languages, intelligence meta/undo snapshots, and agent search contexts", _apply_migration_v5),
+    (6, "Separate cloud enrichment caching flag on track_intelligence_meta", _apply_migration_v6),
 ]
 
 
@@ -949,7 +958,7 @@ def get_track_classifications(
                l.language, l.language_code, l.confidence AS language_confidence,
                l.classification_source AS language_source, l.user_override AS language_user_override,
                m.primary_mood, m.genre, m.energy, m.evidence_summary, m.human_confirmed,
-               m.classification_version, m.fingerprint
+               m.classification_version, m.fingerprint, m.cloud_enriched, m.cloud_enriched_at
         FROM tracks t
         LEFT JOIN track_audio_features f ON f.track_id = t.track_id
         LEFT JOIN track_languages l ON l.track_id = t.track_id
@@ -977,6 +986,8 @@ def get_track_classifications(
             "human_confirmed": bool(r["human_confirmed"]),
             "classification_version": r["classification_version"],
             "fingerprint": r["fingerprint"],
+            "cloud_enriched": bool(r["cloud_enriched"]) if r["cloud_enriched"] is not None else False,
+            "cloud_enriched_at": r["cloud_enriched_at"],
             "moods": [],
             "excluded_moods": [],
             "activities": [],
@@ -1535,6 +1546,31 @@ def upsert_track_intelligence_meta(
             updated_at = excluded.updated_at
         """,
         (track_id, classification_version, fingerprint, primary_mood, genre, energy, evidence_summary, now),
+    )
+    conn.commit()
+
+
+def mark_track_cloud_enriched(
+    conn: sqlite3.Connection,
+    track_id: str,
+    *,
+    genre: str | None = None,
+    evidence_summary: str | None = None,
+) -> None:
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO track_intelligence_meta (
+            track_id, classification_version, fingerprint, genre, evidence_summary, cloud_enriched, cloud_enriched_at, updated_at
+        ) VALUES (?, 2, '', ?, ?, 1, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+            genre = COALESCE(excluded.genre, track_intelligence_meta.genre),
+            evidence_summary = COALESCE(excluded.evidence_summary, track_intelligence_meta.evidence_summary),
+            cloud_enriched = 1,
+            cloud_enriched_at = excluded.cloud_enriched_at,
+            updated_at = excluded.updated_at
+        """,
+        (track_id, genre, evidence_summary, now, now),
     )
     conn.commit()
 
