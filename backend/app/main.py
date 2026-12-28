@@ -58,6 +58,7 @@ from .database import (
     get_active_conversation,
     get_connection,
     get_library_by_root,
+    get_library_intelligence_stats,
     get_playlist_proposal,
     get_preferences,
     get_track_classifications,
@@ -164,7 +165,7 @@ class PlaybackAckRequest(BaseModel):
 
 class AnalysisStartRequest(BaseModel):
     root_path: str = Field(..., min_length=1)
-    mode: Literal["all", "new", "track", "retry_failed"] = "all"
+    mode: Literal["all", "new", "track", "retry_failed", "enrich_missing", "force_all"] = "all"
     track_id: str | None = Field(default=None)
     cloud_enrichment: bool = Field(default=False)
 
@@ -250,6 +251,12 @@ class InboxWatchRequest(BaseModel):
 class InboxExternalLinkRequest(BaseModel):
     url: str = Field(..., min_length=10, max_length=500)
     title: str | None = Field(default=None, max_length=120)
+
+
+class InboxAuthorizedDownloadRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=500)
+    filename: str = Field(..., min_length=3, max_length=160)
+    root_path: str | None = Field(default=None)
 
 
 class OrganizePreviewRequest(BaseModel):
@@ -624,6 +631,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def analysis_status() -> dict[str, Any]:
         return analysis_service.get_status()
 
+    @app.get("/api/analysis/stats", dependencies=[Depends(require_auth)])
+    def analysis_stats(root_path: str = Query(..., min_length=1)) -> dict[str, Any]:
+        resolved_root = str(Path(root_path).resolve())
+        with get_connection(cfg.db_path) as conn:
+            lib = get_library_by_root(conn, resolved_root)
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library root is not scanned.")
+            return get_library_intelligence_stats(conn, int(lib["id"]))
+
     @app.put("/api/tracks/{track_id}/moods", dependencies=[Depends(require_auth)])
     def update_track_moods(track_id: str, payload: TrackClassificationUpdate) -> dict[str, Any]:
         with get_connection(cfg.db_path) as conn:
@@ -831,6 +847,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             return inbox_service.register_external_audio_link(url=payload.url, title=payload.title)
         except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/inbox/download", dependencies=[Depends(require_auth)])
+    def inbox_authorized_download(payload: InboxAuthorizedDownloadRequest) -> dict[str, Any]:
+        lib_id = None
+        inbox_dir = cfg.db_path.parent / "inbox"
+        if payload.root_path and payload.root_path.strip():
+            resolved_root = _validate_library_root_candidate(payload.root_path)
+            inbox_dir = resolved_root / "Inbox"
+            with get_connection(cfg.db_path) as conn:
+                lib = get_library_by_root(conn, str(resolved_root))
+                if lib:
+                    lib_id = int(lib["id"])
+        try:
+            item = inbox_service.download_authorized_audio(
+                url=payload.url,
+                inbox_dir=inbox_dir,
+                filename=payload.filename,
+                library_id=lib_id,
+            )
+            return {"imported": item}
+        except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/organize/preview", dependencies=[Depends(require_auth)])

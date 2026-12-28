@@ -24,6 +24,7 @@ export interface TrackItem {
   moods?: MoodLabel[];
   activities?: ActivityLabel[];
   analysis_status?: string;
+  score?: number;
   confidence?: number;
   reason?: string;
   low_confidence?: boolean;
@@ -363,10 +364,18 @@ export interface MusicTrailAPI {
   }>;
   startAnalysis?: (args: {
     rootPath: string;
-    mode?: "all" | "new" | "track" | "retry_failed";
+    mode?: "all" | "new" | "track" | "retry_failed" | "enrich_missing" | "force_all";
     trackId?: string;
     cloudEnrichment?: boolean;
   }) => Promise<AnalysisProgress>;
+  getAnalysisStats?: (rootPath: string) => Promise<{
+    total_tracks: number;
+    locally_analyzed: number;
+    cloud_enriched: number;
+    unknown_language: number;
+    failed_tracks: number;
+    remaining_tracks: number;
+  }>;
   pauseAnalysis?: () => Promise<AnalysisProgress>;
   resumeAnalysis?: () => Promise<AnalysisProgress>;
   cancelAnalysis?: () => Promise<AnalysisProgress>;

@@ -240,3 +240,53 @@ class MusicInboxService:
             "provider": "Audio.com",
             "availability_status": "online_metadata",
         }
+
+    def download_authorized_audio(
+        self,
+        *,
+        url: str,
+        inbox_dir: Path,
+        filename: str,
+        library_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Safely download a creator-authorized/public-domain audio URL via .part temp file + atomic rename."""
+        import httpx
+
+        cleaned = url.strip()
+        if not cleaned.startswith("https://"):
+            raise ValueError("Only HTTPS authorized audio URLs are permitted.")
+        safe_name = "".join(c for c in Path(filename).name if c not in '<>:"/\\|?*').strip()
+        if not safe_name or Path(safe_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError("Filename must have a supported audio extension (.mp3, .flac, .wav, .ogg, .opus).")
+
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        dest = (inbox_dir / safe_name).resolve()
+        if dest.exists():
+            stem, suf = dest.stem, dest.suffix
+            idx = 2
+            while dest.exists():
+                dest = (inbox_dir / f"{stem} ({idx}){suf}").resolve()
+                idx += 1
+        part_path = dest.with_suffix(dest.suffix + ".part")
+
+        try:
+            with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+                with client.stream("GET", cleaned) as resp:
+                    resp.raise_for_status()
+                    content_len = int(resp.headers.get("content-length") or 0)
+                    free_bytes = shutil.disk_usage(inbox_dir).free
+                    if content_len > 0 and content_len + 1024 * 1024 > free_bytes:
+                        raise OSError("Insufficient disk space for authorized audio import.")
+                    with part_path.open("wb") as fh:
+                        for chunk in resp.iter_bytes(65536):
+                            fh.write(chunk)
+            _extract_audio_info(part_path)
+            os.replace(part_path, dest)
+            return self.import_file(file_path=dest, library_id=library_id, source_type="authorized_download")
+        except Exception:
+            if part_path.exists():
+                try:
+                    part_path.unlink()
+                except OSError:
+                    pass
+            raise

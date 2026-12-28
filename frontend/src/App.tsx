@@ -114,6 +114,14 @@ export function App() {
   const [selectedMood, setSelectedMood] = useState<string>("");
   const [selectedActivity, setSelectedActivity] = useState<string>("");
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
+  const [analysisStats, setAnalysisStats] = useState<{
+    total_tracks: number;
+    locally_analyzed: number;
+    cloud_enriched: number;
+    unknown_language: number;
+    failed_tracks: number;
+    remaining_tracks: number;
+  } | null>(null);
   const [cloudEnrichment, setCloudEnrichment] = useState<boolean>(false);
   const [learnedPrefs, setLearnedPrefs] = useState<LearnedPreference[]>([]);
   const [availableModels, setAvailableModels] = useState<DiscoveredModel[]>([]);
@@ -187,6 +195,12 @@ export function App() {
     setArtists(filteredRes.artists);
     setAllTracks(fullRes.tracks);
     setSavedPlaylists(playlistsRes.playlists);
+    if (window.musictrail.getAnalysisStats) {
+      void window.musictrail
+        .getAnalysisStats(targetRoot)
+        .then(setAnalysisStats)
+        .catch(() => { });
+    }
   };
 
   const refreshConversationsAndApprovals = async () => {
@@ -1264,12 +1278,17 @@ export function App() {
                 onModelChange={handleModelChange}
                 rootPath={rootPath}
                 analysisProgress={analysisProgress}
+                analysisStats={analysisStats}
                 cloudEnrichment={cloudEnrichment}
                 learnedPrefs={learnedPrefs}
                 onStartAnalysis={(mode) => {
                   if (!rootPath) return;
                   void window.musictrail
-                    .startAnalysis?.({ rootPath, mode, cloudEnrichment })
+                    .startAnalysis?.({
+                      rootPath,
+                      mode,
+                      cloudEnrichment: mode === "enrich_missing" ? true : cloudEnrichment,
+                    })
                     .then((st) => setAnalysisProgress(st))
                     .catch(() => { });
                 }}

@@ -14,6 +14,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 
 from .database import (
+    add_user_preference,
     create_playlist_proposal,
     get_agent_run,
     get_agent_search_context,
@@ -28,6 +29,7 @@ from .database import (
     get_tracks_by_ids,
     list_artists,
     list_playlists,
+    list_user_preferences,
     load_agent_thread_state,
     query_tracks,
     record_execution_receipt,
@@ -41,11 +43,13 @@ from .database import (
     upsert_playlist,
     upsert_track_language,
 )
+from .discovery_service import DiscoveryError, MusicDiscoveryService
 from .input_contracts import AgentConversationState, InputType, normalize_text_command
 from .llm.base import LLMProvider
 from .llm.schemas import StructuredDecision, compute_action_metadata
 from .music_intelligence.mood_classifier import normalize_language
 from .music_intelligence.recommendation import normalize_mood, recommend_tracks
+from .music_intelligence.similarity import find_similar_tracks
 from .playlists import (
     build_playlist_preview,
     compute_file_fingerprint,
@@ -1240,26 +1244,60 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                             None,
                         )
                         seed_act = detail["activities"][0]["activity"] if detail["activities"] else None
-                        rec = recommend_tracks(
+                        requested_count = params.get("limit") or decision.target_count or 5
+                        cmd_l = gs["command"].lower()
+                        rec = find_similar_tracks(
                             conn,
                             library_id=int(lib["id"]),
-                            mood=seed_mood,
-                            activity=seed_act,
-                            rejected_track_ids=[str(target["track_id"])],
-                            include_related_moods=True,
-                            limit=params.get("limit") or 5,
+                            seed_track_id=str(target["track_id"]),
+                            limit=requested_count,
+                            rejected_track_ids=wm_state.get("rejected_tracks", []),
+                            more_emotional=("more emotional" in cmd_l),
+                            less_energetic=("less energetic" in cmd_l),
+                            diverse=True,
                         )
                         matched_tracks = rec["matches"]
                         last_results = matched_tracks
                         result_count = len(matched_tracks)
+                        matched_count = result_count
+                        remaining_count = max(0, requested_count - result_count)
                         made_progress = result_count > 0
-                        goal_satisfied = result_count > 0
-                        assistant_message = (
-                            f"Found {result_count} track(s) with a similar vibe to '{detail['title']}'."
-                            if result_count > 0
-                            else f"No similar tracks found for '{detail['title']}' yet (try running Music Analysis)."
-                        )
-                        step_outcome = f"Found {result_count} similar track(s)."
+                        goal_satisfied = result_count >= requested_count
+                        if goal_satisfied:
+                            assistant_message = (
+                                f"Found {result_count} track(s) with a similar vibe to '{detail['title']}'."
+                            )
+                        else:
+                            execution_status = "insufficient_results"
+                            assistant_message = (
+                                f"Found {result_count} of {requested_count} requested similar track(s) for "
+                                f"'{detail['title']}' ({remaining_count} short)."
+                            )
+                            clarification_actions = [
+                                *([{"action": "accept_available_results", "label": "Accept available results"}] if result_count > 0 else []),
+                                {"action": "relax_constraints", "label": "Relax constraints"},
+                                {"action": "change_search_criteria", "label": "Change search criteria"},
+                                {"action": "cancel_request", "label": "Cancel the request"},
+                            ]
+                            clarification_options = [a["label"] for a in clarification_actions]
+                            save_agent_search_context(
+                                conn,
+                                run_id=gs["run_id"],
+                                thread_id=gs["thread_id"],
+                                context={
+                                    "original_goal": decision.goal_description,
+                                    "mood": seed_mood,
+                                    "activity": seed_act,
+                                    "artist": None,
+                                    "language": None,
+                                    "requested_count": requested_count,
+                                    "excluded_artists": [],
+                                    "rejected_track_ids": [str(target["track_id"])],
+                                    "previous_results": [str(t["track_id"]) for t in matched_tracks],
+                                    "root_path": gs["root_path"],
+                                },
+                            )
+                        step_outcome = f"Found {result_count} of {requested_count} similar track(s)."
                     else:
                         execution_status = "blocked"
                         assistant_message = "Library is not scanned."
@@ -1294,6 +1332,96 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         goal_satisfied = result_count > 0
                         assistant_message = f"Updated search returned {result_count} track(s)."
                         step_outcome = assistant_message
+
+        elif action in {"remember_preference", "get_preferences", "forget_preference"}:
+            made_progress = True
+            goal_satisfied = True
+            with get_connection(db_path) as conn:
+                if action == "remember_preference" and params.get("value"):
+                    add_user_preference(conn, str(params.get("pref_type") or "preferred_mood"), str(params["value"]))
+                    assistant_message = f"Remembered preference: {params.get('pref_type')} = {params['value']}."
+                    step_outcome = assistant_message
+                elif action == "forget_preference" and params.get("value"):
+                    conn.execute(
+                        "DELETE FROM user_preferences WHERE pref_type = ? AND lower(value) = lower(?)",
+                        (str(params.get("pref_type") or "preferred_mood"), str(params["value"])),
+                    )
+                    conn.commit()
+                    assistant_message = f"Removed preference '{params['value']}'."
+                    step_outcome = assistant_message
+                else:
+                    prefs_list = list_user_preferences(conn)
+                    if prefs_list:
+                        summary = ", ".join(f"{p['pref_type'].replace('_', ' ')}: {p['value']}" for p in prefs_list)
+                        assistant_message = f"Your saved music preferences: {summary}."
+                    else:
+                        assistant_message = "You have no saved long-term preferences yet."
+                    step_outcome = f"Retrieved {len(prefs_list)} preference(s)."
+
+        elif action in {"get_artist_top_tracks", "search_online_music"}:
+            disc = MusicDiscoveryService()
+            with get_connection(db_path) as conn:
+                try:
+                    if action == "get_artist_top_tracks":
+                        info = disc.get_artist_details(conn, artist_name=str(params["artist"]))
+                        top_recs = info.get("popular_recordings", [])
+                        made_progress = True
+                        goal_satisfied = True
+                        result_count = len(top_recs)
+                        titles = ", ".join(str(r.get("title")) for r in top_recs[:5])
+                        assistant_message = (
+                            f"Top recordings for {info['name']}: {titles}."
+                            if top_recs
+                            else f"Found artist {info['name']} on MusicBrainz (genres: {', '.join(info.get('genres', [])[:4]) or 'N/A'})."
+                        )
+                        step_outcome = assistant_message
+                    else:
+                        lib_id = None
+                        if gs["root_path"]:
+                            lib = get_library_by_root(conn, str(Path(gs["root_path"]).resolve()))
+                            if lib:
+                                lib_id = int(lib["id"])
+                        res_mb = disc.search_recordings(
+                            conn,
+                            title=params.get("query"),
+                            artist=params.get("artist"),
+                            library_id=lib_id,
+                            limit=5,
+                        )
+                        made_progress = True
+                        goal_satisfied = len(res_mb["items"]) > 0
+                        result_count = len(res_mb["items"])
+                        assistant_message = (
+                            f"Found {result_count} online metadata match(es) on MusicBrainz."
+                            if result_count > 0
+                            else "No online metadata matches found on MusicBrainz."
+                        )
+                        step_outcome = assistant_message
+                except DiscoveryError as exc:
+                    execution_status = "blocked"
+                    assistant_message = exc.message
+                    step_outcome = exc.message
+
+        elif action == "add_to_playlist":
+            # Reuse create_playlist proposal & HITL flow safely
+            pl_name = str(params["playlist_name"])
+            candidate_ids = list(wm_state.get("selected_tracks", [])) or [str(t["track_id"]) for t in last_results]
+            if candidate_ids:
+                proposal_req = {
+                    "name": pl_name,
+                    "track_ids": candidate_ids,
+                    "target_count": len(candidate_ids),
+                    "storage_mode": params.get("storage_mode") or "reference",
+                }
+                execution_status = "awaiting_human_approval"
+                made_progress = True
+                result_count = len(candidate_ids)
+                assistant_message = f"Prepared addition of {result_count} track(s) to '{pl_name}' for approval."
+                step_outcome = assistant_message
+            else:
+                execution_status = "clarification_needed"
+                assistant_message = "No tracks selected to add to playlist."
+                step_outcome = assistant_message
 
         elif not meta["is_implemented"]:
             execution_status = "planned_not_implemented"
@@ -1373,11 +1501,22 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         }
                     tid = str(pending["track_id"])
                     if op_type == "update_track_mood":
-                        final_moods = (
-                            [normalize_mood(m) or m for m in decision_obj.get("modified_moods", [])]
-                            if user_choice == "modify" and decision_obj.get("modified_moods")
-                            else list(pending.get("moods", []))
-                        )
+                        if user_choice == "modify":
+                            raw_mods = [
+                                str(m).strip()
+                                for m in (decision_obj.get("modified_moods") or [])
+                                if str(m).strip()
+                            ]
+                            if not raw_mods:
+                                return {
+                                    "execution_status": "failed",
+                                    "goal_satisfied": False,
+                                    "pending_approval": pending,
+                                    "assistant_message": "Modified mood list cannot be empty.",
+                                }
+                            final_moods = [normalize_mood(m) or m for m in raw_mods]
+                        else:
+                            final_moods = list(pending.get("moods", []))
                         set_human_track_moods(
                             conn,
                             tid,
@@ -1386,11 +1525,17 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                         )
                         msg = f"Updated moods for '{pending.get('title')}' to {', '.join(final_moods)}."
                     else:
-                        raw_lang = (
-                            str(decision_obj.get("modified_language") or pending["language"])
-                            if user_choice == "modify"
-                            else str(pending["language"])
-                        )
+                        if user_choice == "modify":
+                            raw_lang = str(decision_obj.get("modified_language") or "").strip()
+                            if not raw_lang:
+                                return {
+                                    "execution_status": "failed",
+                                    "goal_satisfied": False,
+                                    "pending_approval": pending,
+                                    "assistant_message": "Modified language cannot be empty.",
+                                }
+                        else:
+                            raw_lang = str(pending["language"])
                         lang_name, lang_code = normalize_language(raw_lang)
                         if lang_name == "Unknown":
                             lang_name = raw_lang.strip().title()

@@ -43,7 +43,14 @@ Allowed values for "selected_action":
 21. "find_similar_local_tracks" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional), "limit": int (optional)}
 22. "refine_search" — parameters: {"mood": str (optional), "activity": str (optional), "artist": str (optional), "language": str (optional), "limit": int (optional)}
 23. "relax_constraints" — parameters: {"relax_type": "include_related_moods" | "include_unknown_language" | "drop_artist" | "drop_language"}
-24. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)} (planned)
+24. "get_artist_top_tracks" — parameters: {"artist": str}
+25. "add_to_playlist" — parameters: {"playlist_name": str, "storage_mode": "reference" | "physical_folder" (optional)}
+26. "remember_preference" — parameters: {"pref_type": "preferred_language" | "preferred_artist" | "excluded_artist" | "preferred_genre" | "preferred_mood" | "preferred_activity" | "preferred_storage_mode", "value": str}
+27. "get_preferences" — parameters: {}
+28. "forget_preference" — parameters: {"pref_type": str, "value": str}
+29. "import_music" — parameters: {"query": str (optional), "url": str (optional)}
+30. "bulk_import_music" — parameters: {"query": str (optional)}
+31. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)}
 25. "find_similar_music" — parameters: {"seed_track": str (optional), "artist": str (optional)} (planned)
 26. "organize_library" — parameters: {"strategy": "artist" | "language_artist" | "playlist"} (planned)
 27. "request_clarification" — parameters: {"question": str}

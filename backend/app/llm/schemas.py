@@ -42,6 +42,13 @@ ActionName = Literal[
     "find_similar_local_tracks",
     "refine_search",
     "relax_constraints",
+    "get_artist_top_tracks",
+    "add_to_playlist",
+    "remember_preference",
+    "get_preferences",
+    "forget_preference",
+    "import_music",
+    "bulk_import_music",
     "search_online_music",
     "find_similar_music",
     "organize_library",
@@ -74,6 +81,13 @@ IMPLEMENTED_ACTIONS: frozenset[str] = frozenset(
         "find_similar_local_tracks",
         "refine_search",
         "relax_constraints",
+        "get_artist_top_tracks",
+        "add_to_playlist",
+        "remember_preference",
+        "get_preferences",
+        "forget_preference",
+        "import_music",
+        "bulk_import_music",
         "request_clarification",
         "unsupported_request",
     }
@@ -379,6 +393,46 @@ class RelaxConstraintsParams(BaseModel):
     ] = "include_related_moods"
 
 
+class PreferenceParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pref_type: Literal[
+        "preferred_language",
+        "preferred_artist",
+        "excluded_artist",
+        "preferred_genre",
+        "preferred_mood",
+        "preferred_activity",
+        "preferred_storage_mode",
+    ] = "preferred_mood"
+    value: StrictStr | None = Field(default=None, min_length=1, max_length=150)
+
+    @field_validator("value")
+    @classmethod
+    def check_pref_val(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class ArtistTopTracksParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artist: StrictStr = Field(..., min_length=1, max_length=200)
+
+    @field_validator("artist")
+    @classmethod
+    def check_art(cls, v: str) -> str:
+        res = _strip_non_empty(v)
+        assert res is not None
+        return res
+
+
+class ImportMusicParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: StrictStr | None = Field(default=None, min_length=1, max_length=300)
+    url: StrictStr | None = Field(default=None, min_length=10, max_length=500)
+
+
 ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "search_local_tracks": SearchLocalTracksParams,
     "search_by_mood": SearchByMoodParams,
@@ -389,6 +443,13 @@ ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "find_similar_local_tracks": TrackLookupParams,
     "refine_search": SearchByMoodParams,
     "relax_constraints": RelaxConstraintsParams,
+    "get_artist_top_tracks": ArtistTopTracksParams,
+    "add_to_playlist": CreatePlaylistParams,
+    "remember_preference": PreferenceParams,
+    "get_preferences": EmptyParams,
+    "forget_preference": PreferenceParams,
+    "import_music": ImportMusicParams,
+    "bulk_import_music": ImportMusicParams,
     "list_playlists": ListPlaylistsParams,
     "create_playlist": CreatePlaylistParams,
     "play_track": PlayTrackParams,

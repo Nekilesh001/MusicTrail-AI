@@ -620,9 +620,10 @@ function registerIpcHandlers(): void {
       cloudEnrichment?: unknown;
     };
     const authorized = requireAuthorizedRoot(rootPath);
+    const validModes = new Set(["all", "new", "track", "retry_failed", "enrich_missing", "force_all"]);
     return callBackend("POST", "/api/analysis/start", {
       root_path: authorized,
-      mode: mode === "new" || mode === "track" || mode === "retry_failed" ? mode : "all",
+      mode: typeof mode === "string" && validModes.has(mode) ? mode : "all",
       track_id: typeof trackId === "string" ? trackId : undefined,
       cloud_enrichment: cloudEnrichment === true,
     });
@@ -646,6 +647,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle("musictrail:getAnalysisStatus", async (event) => {
     validateSender(event);
     return callBackend("GET", "/api/analysis/status");
+  });
+
+  ipcMain.handle("musictrail:getAnalysisStats", async (event, rootPath: unknown) => {
+    validateSender(event);
+    const authorized = requireAuthorizedRoot(rootPath);
+    return callBackend("GET", `/api/analysis/stats?root_path=${encodeURIComponent(authorized)}`);
   });
 
   ipcMain.handle("musictrail:updateTrackMoods", async (event, args: unknown) => {

@@ -162,10 +162,12 @@ contextBridge.exposeInMainWorld("musictrail", {
   }) => ipcRenderer.invoke("musictrail:acknowledgePlayback", args),
   startAnalysis: (args: {
     rootPath: string;
-    mode?: "all" | "new" | "track" | "retry_failed";
+    mode?: "all" | "new" | "track" | "retry_failed" | "enrich_missing" | "force_all";
     trackId?: string;
     cloudEnrichment?: boolean;
   }) => ipcRenderer.invoke("musictrail:startAnalysis", args),
+  getAnalysisStats: (rootPath: string) =>
+    ipcRenderer.invoke("musictrail:getAnalysisStats", rootPath),
   pauseAnalysis: () => ipcRenderer.invoke("musictrail:pauseAnalysis"),
   resumeAnalysis: () => ipcRenderer.invoke("musictrail:resumeAnalysis"),
   cancelAnalysis: () => ipcRenderer.invoke("musictrail:cancelAnalysis"),
