@@ -71,8 +71,9 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - Added 4th Electron E2E test in `frontend/e2e/desktop.spec.ts` covering insufficient artist search, `Relax constraints`, continuation rendering, stale continuation rejection, partial accept, and persistent human mood correction.
 
 
-## Final Implementation & Completion Verification
+## Final Integration & Release Verification
 
-- **Backend pytest (`104 passed, 1 skipped`):** Added `backend/tests/test_final_completion.py` covering multi-feature similarity (`similarity.py`), half/double-time BPM tolerance, insufficient similarity goals, long-term preferences (`remember_preference`/`get_preferences`/`forget_preference`), empty HITL modification rejection, and atomic `.part` HTTPS download + corrupt-file cleanup.
-- **Frontend Vitest (`12 passed`) & TypeScript:** Added regression test in `frontend/src/App.test.tsx` verifying `Relevance` score display vs. classification confidence (`Class. conf.`) and Settings analysis stats / enrichment controls.
-- **Electron Playwright E2E (`5 passed`):** Verified full desktop workflows including audio playback/seeking, modal approval at 1–100 tracks, insufficient-result continuation, and inline HITL approval cards.
+- **Backend pytest (`108 passed, 1 skipped`):** Added `backend/tests/test_release_integration.py` covering online search candidate cards, empty `get_artist_top_tracks` goal evaluation, true playlist append (`10 + 2 = 12`), duplicate skipping, rejection preservation, authorized download + blocked streaming domain rejection, Recently Added sync, bulk import partial failure, persistent mood modification, restart recovery, and search-to-playlist E2E.
+- **Frontend Vitest (`13 passed`) & TypeScript:** Added regression test in `frontend/src/App.test.tsx` for interactive `assistant-online-candidates` and the `Music Inbox` authorized download preview/approval flow.
+- **Electron Playwright E2E (`5 passed`):** Verified `window.musictrail.downloadAuthorizedAudio` / `cancelAuthorizedDownload` / `getAuthorizedDownloadStatus` runtime availability and Music Inbox domain-blocking via real Electron IPC -> FastAPI.
+- **Windows Packaging Verification:** Built `frontend/release/MusicTrail AI-Setup-0.1.0.exe` via `scripts/build_windows.ps1` and verified standalone `musictrail-backend.exe` + `MusicTrail AI.exe` startup, SQLite DB initialization, zero bundled `.env` files, scanning, playback, and shutdown in an isolated temp `userData` directory.

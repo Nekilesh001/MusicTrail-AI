@@ -13,7 +13,7 @@ hidden_imports = (
 )
 
 a = Analysis(
-    ["app/main.py"],
+    ["run_backend.py"],
     pathex=["."],
     binaries=[],
     datas=[],
