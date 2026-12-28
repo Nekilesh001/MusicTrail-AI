@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import mimetypes
 import os
 import secrets
@@ -18,7 +19,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent_runner import acknowledge_playback, resume_agent_run, run_agent_command
+from .bulk_service import create_and_process_batch, process_bulk_batch
 from .config import Settings, get_settings
+from .discovery_service import DiscoveryError, MusicDiscoveryService
+from .inbox_service import MusicInboxService
 from .llm.provider_factory import (
     create_provider,
     create_provider_for_discovery,
@@ -31,9 +35,18 @@ from .music_intelligence import (
     MusicAnalysisService,
 )
 from .music_intelligence.schemas import TrackClassificationUpdate
+from .organization_service import (
+    apply_organization_proposal,
+    build_organization_proposal,
+    list_organization_history,
+    undo_organization,
+)
+from .telegram_service import TelegramRemoteService
+from .voice_service import VoiceService
 from .database import (
     add_user_preference,
     create_playlist_proposal,
+    delete_bulk_batch_item,
     delete_conversation,
     get_active_conversation,
     get_connection,
@@ -45,7 +58,9 @@ from .database import (
     get_tracks_by_ids,
     init_db,
     list_artists,
+    list_bulk_batches,
     list_conversations,
+    list_inbox_items,
     list_pending_approval_runs,
     list_playlists,
     list_user_preferences,
@@ -57,6 +72,7 @@ from .database import (
     reset_learned_preferences,
     set_human_track_moods,
     set_preference,
+    update_bulk_batch_item,
     update_playlist_proposal_status,
     upsert_conversation,
     upsert_library,
@@ -171,6 +187,59 @@ class AgentResumeRequest(BaseModel):
     rejected_track_ids: list[str] = Field(default_factory=list)
 
 
+class BulkBatchCreateRequest(BaseModel):
+    thread_id: str = Field(default="default", min_length=1, max_length=100)
+    raw_text: str = Field(..., min_length=1, max_length=50000)
+    input_type: Literal["bulk_text", "txt_import", "csv_import"] = "bulk_text"
+    root_path: str | None = Field(default=None)
+
+
+class BulkItemUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    artist: str | None = Field(default=None, max_length=200)
+    status: str | None = Field(default=None, max_length=40)
+
+
+class VoiceDownloadRequest(BaseModel):
+    model_size: Literal["tiny", "base", "small", "medium"] = "small"
+
+
+class VoiceTranscribeRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=4)
+    language: str | None = Field(default=None, max_length=16)
+
+
+class InboxImportRequest(BaseModel):
+    file_paths: list[str] = Field(..., min_length=1, max_length=100)
+    root_path: str | None = Field(default=None)
+
+
+class InboxWatchRequest(BaseModel):
+    folder_path: str = Field(..., min_length=1)
+
+
+class InboxExternalLinkRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=500)
+    title: str | None = Field(default=None, max_length=120)
+
+
+class OrganizePreviewRequest(BaseModel):
+    inbox_id: str = Field(..., min_length=1)
+    root_path: str = Field(..., min_length=1)
+    strategy: Literal["language", "artist", "album", "genre", "mood", "activity", "custom_playlist"] = "artist"
+    storage_mode: Literal["reference", "physical_folder"] = "reference"
+    custom_playlist: str | None = Field(default=None, max_length=100)
+
+
+class OrganizeApplyRequest(BaseModel):
+    op_id: str = Field(..., min_length=1)
+    approved: bool = Field(...)
+
+
+class OrganizeUndoRequest(BaseModel):
+    op_id: str = Field(..., min_length=1)
+
+
 class LLMPreferencesRequest(BaseModel):
     provider: Literal["groq", "nvidia"]
     model: str = Field(default="", max_length=200)
@@ -201,6 +270,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     analysis_service = MusicAnalysisService(cfg.db_path)
     app.state.analysis_service = analysis_service
+    voice_service = VoiceService(cfg.db_path.parent / "voice_models")
+    discovery_service = MusicDiscoveryService()
+    inbox_service = MusicInboxService(cfg.db_path, analysis_service)
+    telegram_service = TelegramRemoteService(cfg.db_path)
+    app.state.voice_service = voice_service
+    app.state.discovery_service = discovery_service
+    app.state.inbox_service = inbox_service
+    app.state.telegram_service = telegram_service
 
     def require_auth(
         x_auth_token: str | None = Header(default=None, alias="X-Auth-Token"),
@@ -559,6 +636,217 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with get_connection(cfg.db_path) as conn:
             reset_learned_preferences(conn)
         return {"ok": True}
+
+    # --- Milestone B: Bulk, Voice, Discovery, Inbox, Organization, Telegram ---
+
+    @app.post("/api/bulk/batches", dependencies=[Depends(require_auth)])
+    def bulk_create(payload: BulkBatchCreateRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            lib_id = None
+            if payload.root_path and payload.root_path.strip():
+                lib = get_library_by_root(conn, str(Path(payload.root_path).resolve()))
+                if lib:
+                    lib_id = int(lib["id"])
+            try:
+                batch = create_and_process_batch(
+                    conn,
+                    thread_id=payload.thread_id,
+                    raw_text=payload.raw_text,
+                    input_type=payload.input_type,
+                    library_id=lib_id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"batch": batch}
+
+    @app.get("/api/bulk/batches", dependencies=[Depends(require_auth)])
+    def bulk_list(thread_id: str | None = Query(default=None)) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            return {"batches": list_bulk_batches(conn, thread_id=thread_id)}
+
+    @app.post("/api/bulk/batches/{batch_id}/process", dependencies=[Depends(require_auth)])
+    def bulk_reprocess(batch_id: str, root_path: str = Query(..., min_length=1)) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            lib = get_library_by_root(conn, str(Path(root_path).resolve()))
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library not scanned.")
+            try:
+                batch = process_bulk_batch(conn, batch_id=batch_id, library_id=int(lib["id"]))
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"batch": batch}
+
+    @app.patch("/api/bulk/items/{item_id}", dependencies=[Depends(require_auth)])
+    def bulk_update_item(item_id: str, payload: BulkItemUpdateRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            update_bulk_batch_item(
+                conn,
+                item_id=item_id,
+                title=payload.title,
+                artist=payload.artist,
+                status=payload.status,
+            )
+        return {"ok": True}
+
+    @app.delete("/api/bulk/items/{item_id}", dependencies=[Depends(require_auth)])
+    def bulk_delete_item(item_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            delete_bulk_batch_item(conn, item_id)
+        return {"ok": True}
+
+    @app.get("/api/voice/status", dependencies=[Depends(require_auth)])
+    def voice_status() -> dict[str, Any]:
+        return voice_service.get_status()
+
+    @app.post("/api/voice/download-model", dependencies=[Depends(require_auth)])
+    def voice_download(payload: VoiceDownloadRequest) -> dict[str, Any]:
+        try:
+            return voice_service.download_and_load_model(payload.model_size)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/voice/transcribe", dependencies=[Depends(require_auth)])
+    def voice_transcribe(payload: VoiceTranscribeRequest) -> dict[str, Any]:
+        try:
+            raw_bytes = base64.b64decode(payload.audio_base64, validate=True)
+            return voice_service.transcribe_audio_bytes(raw_bytes, language=payload.language)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/discover/search", dependencies=[Depends(require_auth)])
+    def discover_search(
+        title: str | None = Query(default=None),
+        artist: str | None = Query(default=None),
+        album: str | None = Query(default=None),
+        root_path: str | None = Query(default=None),
+        limit: int = Query(default=10, ge=1, le=25),
+    ) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            lib_id = None
+            if root_path and root_path.strip():
+                lib = get_library_by_root(conn, str(Path(root_path).resolve()))
+                if lib:
+                    lib_id = int(lib["id"])
+            try:
+                return discovery_service.search_recordings(
+                    conn,
+                    title=title,
+                    artist=artist,
+                    album=album,
+                    library_id=lib_id,
+                    limit=limit,
+                )
+            except DiscoveryError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    @app.get("/api/discover/artist", dependencies=[Depends(require_auth)])
+    def discover_artist(
+        name: str | None = Query(default=None),
+        mbid: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            try:
+                return discovery_service.get_artist_details(conn, artist_name=name, artist_mbid=mbid)
+            except DiscoveryError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    @app.get("/api/inbox", dependencies=[Depends(require_auth)])
+    def inbox_list(status_filter: str | None = Query(default=None, alias="status")) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            items = list_inbox_items(conn, status=status_filter)
+        return {"items": items, "watch": inbox_service.get_watch_status()}
+
+    @app.post("/api/inbox/import", dependencies=[Depends(require_auth)])
+    def inbox_import(payload: InboxImportRequest) -> dict[str, Any]:
+        lib_id = None
+        inbox_dir = cfg.db_path.parent / "inbox"
+        if payload.root_path and payload.root_path.strip():
+            resolved_root = _validate_library_root_candidate(payload.root_path)
+            inbox_dir = resolved_root / "Inbox"
+            with get_connection(cfg.db_path) as conn:
+                lib = get_library_by_root(conn, str(resolved_root))
+                if lib:
+                    lib_id = int(lib["id"])
+        try:
+            items = inbox_service.import_into_inbox_dir(
+                source_paths=payload.file_paths,
+                inbox_dir=inbox_dir,
+                library_id=lib_id,
+            )
+            return {"imported": items}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/inbox/watch/start", dependencies=[Depends(require_auth)])
+    def inbox_watch_start(payload: InboxWatchRequest) -> dict[str, Any]:
+        try:
+            resolved = _validate_library_root_candidate(payload.folder_path)
+            return inbox_service.start_watching(str(resolved))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/inbox/watch/stop", dependencies=[Depends(require_auth)])
+    def inbox_watch_stop() -> dict[str, Any]:
+        return inbox_service.stop_watching()
+
+    @app.get("/api/inbox/watch/status", dependencies=[Depends(require_auth)])
+    def inbox_watch_status() -> dict[str, Any]:
+        return inbox_service.get_watch_status()
+
+    @app.post("/api/inbox/external-link", dependencies=[Depends(require_auth)])
+    def inbox_external_link(payload: InboxExternalLinkRequest) -> dict[str, Any]:
+        try:
+            return inbox_service.register_external_audio_link(url=payload.url, title=payload.title)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/organize/preview", dependencies=[Depends(require_auth)])
+    def organize_preview(payload: OrganizePreviewRequest) -> dict[str, Any]:
+        resolved_root = str(Path(payload.root_path).resolve())
+        with get_connection(cfg.db_path) as conn:
+            lib = get_library_by_root(conn, resolved_root)
+            if not lib:
+                raise HTTPException(status_code=404, detail="Library root is not scanned.")
+            try:
+                return build_organization_proposal(
+                    conn,
+                    inbox_id=payload.inbox_id,
+                    library_id=int(lib["id"]),
+                    strategy=payload.strategy,
+                    storage_mode=payload.storage_mode,
+                    custom_playlist=payload.custom_playlist,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/organize/apply", dependencies=[Depends(require_auth)])
+    def organize_apply(payload: OrganizeApplyRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            try:
+                return apply_organization_proposal(conn, op_id=payload.op_id, approved=payload.approved)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/organize/undo", dependencies=[Depends(require_auth)])
+    def organize_undo(payload: OrganizeUndoRequest) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            try:
+                return undo_organization(conn, op_id=payload.op_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/organize/history", dependencies=[Depends(require_auth)])
+    def organize_history() -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            return {"history": list_organization_history(conn)}
+
+    @app.get("/api/telegram/status", dependencies=[Depends(require_auth)])
+    def telegram_status() -> dict[str, Any]:
+        return telegram_service.get_status()
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:
