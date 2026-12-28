@@ -13,10 +13,14 @@ import { SavedPlaylists } from "./components/SavedPlaylists";
 import { Sidebar, type NavSection } from "./components/Sidebar";
 import { TrackTable } from "./components/TrackTable";
 import type {
+  AnalysisProgress,
+  ConversationItem,
   CurrentTrack,
   DiscoveredModel,
+  LearnedPreference,
   LLMProviderName,
   LLMStatus,
+  PendingApprovalRun,
   PlaybackCommand,
   PlaylistDetail,
   PlaylistPreview as PlaylistPreviewData,
@@ -98,7 +102,14 @@ export function App() {
   const [aiSubmitting, setAiSubmitting] = useState<boolean>(false);
   const [aiMessages, setAiMessages] = useState<AssistantChatMessage[]>([]);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [agentThreadId] = useState<string>(() => `thread-${Date.now()}`);
+  const [agentThreadId, setAgentThreadId] = useState<string>(() => "default");
+  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRun[]>([]);
+  const [selectedMood, setSelectedMood] = useState<string>("");
+  const [selectedActivity, setSelectedActivity] = useState<string>("");
+  const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null);
+  const [cloudEnrichment, setCloudEnrichment] = useState<boolean>(false);
+  const [learnedPrefs, setLearnedPrefs] = useState<LearnedPreference[]>([]);
   const [availableModels, setAvailableModels] = useState<DiscoveredModel[]>([]);
   const [fetchingModels, setFetchingModels] = useState<boolean>(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -151,13 +162,17 @@ export function App() {
   const loadLibraryData = async (
     targetRoot: string,
     artistFilter = selectedArtist,
-    search = searchQuery
+    search = searchQuery,
+    mood = selectedMood,
+    activity = selectedActivity
   ) => {
     const [filteredRes, fullRes, playlistsRes] = await Promise.all([
       window.musictrail.getTracks({
         rootPath: targetRoot,
         artist: artistFilter || undefined,
         search: search || undefined,
+        mood: mood || undefined,
+        activity: activity || undefined,
       }),
       window.musictrail.getTracks({ rootPath: targetRoot }),
       window.musictrail.getPlaylists(targetRoot),
@@ -166,6 +181,24 @@ export function App() {
     setArtists(filteredRes.artists);
     setAllTracks(fullRes.tracks);
     setSavedPlaylists(playlistsRes.playlists);
+  };
+
+  const refreshConversationsAndApprovals = async () => {
+    if (window.musictrail.listConversations) {
+      try {
+        const res = await window.musictrail.listConversations();
+        setConversations(res.conversations);
+        if (res.active?.thread_id) {
+          setAgentThreadId(res.active.thread_id);
+        }
+      } catch { /* ignore */ }
+    }
+    if (window.musictrail.getPendingApprovals) {
+      try {
+        const res = await window.musictrail.getPendingApprovals();
+        setPendingApprovals(res.pending);
+      } catch { /* ignore */ }
+    }
   };
 
   useEffect(() => {
@@ -178,6 +211,20 @@ export function App() {
         setAiModel(status.active_model);
       })
       .catch(() => { });
+
+    void refreshConversationsAndApprovals();
+    if (window.musictrail.getLearnedPreferences) {
+      void window.musictrail
+        .getLearnedPreferences()
+        .then((res) => setLearnedPrefs(res.preferences))
+        .catch(() => { });
+    }
+    if (window.musictrail.getAnalysisStatus) {
+      void window.musictrail
+        .getAnalysisStatus()
+        .then((st) => setAnalysisProgress(st))
+        .catch(() => { });
+    }
 
     if (rootPath) {
       void loadLibraryData(rootPath).catch(() => { });
@@ -192,13 +239,32 @@ export function App() {
         rootPath,
         artist: selectedArtist || undefined,
         search: searchQuery || undefined,
+        mood: selectedMood || undefined,
+        activity: selectedActivity || undefined,
       })
       .then((res) => {
         setTracks(res.tracks);
         setArtists(res.artists);
       })
       .catch(() => { });
-  }, [backendReady, rootPath, selectedArtist, searchQuery]);
+  }, [backendReady, rootPath, selectedArtist, searchQuery, selectedMood, selectedActivity]);
+
+  useEffect(() => {
+    if (!backendReady || !analysisProgress || analysisProgress.status !== "running") return;
+    const timer = setInterval(() => {
+      void window.musictrail
+        .getAnalysisStatus?.()
+        .then((st) => {
+          setAnalysisProgress(st);
+          if (st.status === "completed" && rootPath) {
+            void loadLibraryData(rootPath).catch(() => { });
+          }
+        })
+        .catch(() => { });
+    }, 1000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backendReady, analysisProgress?.status, rootPath]);
 
   const handlePickFolder = async () => {
     const chosen = await window.musictrail.pickFolder();
@@ -839,12 +905,16 @@ export function App() {
                 tracks={tracks}
                 artists={artists}
                 selectedArtist={selectedArtist}
+                selectedMood={selectedMood}
+                selectedActivity={selectedActivity}
                 searchQuery={searchQuery}
                 selectedIds={selectedIds}
                 currentTrackId={currentTrack?.track_id}
                 scanSummary={scanSummary}
                 statusMessage={statusMessage}
                 onArtistChange={setSelectedArtist}
+                onMoodChange={setSelectedMood}
+                onActivityChange={setSelectedActivity}
                 onSearchChange={setSearchQuery}
                 onToggleTrack={toggleTrackSelection}
                 onClearSelection={() => {
@@ -853,6 +923,14 @@ export function App() {
                 }}
                 onOpenPlaylistModal={() => void requestPlaylistPreview()}
                 onPlayTrack={(track) => startPlayback(track, tracks)}
+                onEditTrackMoods={(track, moods) => {
+                  void window.musictrail
+                    .updateTrackMoods?.({ trackId: track.track_id, moods })
+                    .then(() => {
+                      if (rootPath) void loadLibraryData(rootPath);
+                    })
+                    .catch(() => { });
+                }}
               />
             ))}
 
@@ -1020,6 +1098,68 @@ export function App() {
                 void handleOpenPlaylist(name);
                 setActiveSection("playlists");
               }}
+              conversations={conversations}
+              activeThreadId={agentThreadId}
+              pendingApprovals={pendingApprovals}
+              onNewConversation={() => {
+                void window.musictrail
+                  .createConversation?.("New Conversation")
+                  .then((res) => {
+                    setAgentThreadId(res.conversation.thread_id);
+                    setAiMessages([]);
+                    void refreshConversationsAndApprovals();
+                  })
+                  .catch(() => { });
+              }}
+              onSelectConversation={(tid) => {
+                void window.musictrail
+                  .activateConversation?.(tid)
+                  .then(() => {
+                    setAgentThreadId(tid);
+                    setAiMessages([]);
+                    void refreshConversationsAndApprovals();
+                  })
+                  .catch(() => { });
+              }}
+              onDeleteConversation={(tid) => {
+                void window.musictrail
+                  .deleteConversation?.(tid)
+                  .then(() => void refreshConversationsAndApprovals())
+                  .catch(() => { });
+              }}
+              onResumeApproval={(run, decision) => {
+                void window.musictrail
+                  .resumeAgentRun?.({
+                    threadId: run.thread_id,
+                    runId: run.run_id,
+                    decision,
+                  })
+                  .then((res) => {
+                    setAiMessages((prev) => [
+                      ...prev,
+                      { id: `resume-${Date.now()}`, role: "assistant", text: res.assistant_message },
+                    ]);
+                    void refreshConversationsAndApprovals();
+                    if (rootPath) void loadLibraryData(rootPath);
+                  })
+                  .catch(() => { });
+              }}
+              onTrackFeedback={(track, feedbackType) => {
+                void window.musictrail
+                  .submitTrackFeedback?.({
+                    trackId: track.track_id,
+                    feedbackType,
+                  })
+                  .catch(() => { });
+              }}
+              onEditTrackMoods={(track, moods) => {
+                void window.musictrail
+                  .updateTrackMoods?.({ trackId: track.track_id, moods })
+                  .then(() => {
+                    if (rootPath) void loadLibraryData(rootPath);
+                  })
+                  .catch(() => { });
+              }}
             />
           )}
 
@@ -1058,6 +1198,33 @@ export function App() {
                 testMessage={aiTestMessage}
                 onProviderChange={handleProviderChange}
                 onModelChange={handleModelChange}
+                rootPath={rootPath}
+                analysisProgress={analysisProgress}
+                cloudEnrichment={cloudEnrichment}
+                learnedPrefs={learnedPrefs}
+                onStartAnalysis={(mode) => {
+                  if (!rootPath) return;
+                  void window.musictrail
+                    .startAnalysis?.({ rootPath, mode, cloudEnrichment })
+                    .then((st) => setAnalysisProgress(st))
+                    .catch(() => { });
+                }}
+                onPauseAnalysis={() => {
+                  void window.musictrail.pauseAnalysis?.().then(setAnalysisProgress).catch(() => { });
+                }}
+                onResumeAnalysis={() => {
+                  void window.musictrail.resumeAnalysis?.().then(setAnalysisProgress).catch(() => { });
+                }}
+                onCancelAnalysis={() => {
+                  void window.musictrail.cancelAnalysis?.().then(setAnalysisProgress).catch(() => { });
+                }}
+                onToggleCloudEnrichment={setCloudEnrichment}
+                onResetPreferences={() => {
+                  void window.musictrail
+                    .resetLearnedPreferences?.()
+                    .then(() => setLearnedPrefs([]))
+                    .catch(() => { });
+                }}
                 onFetchModels={() => void handleFetchModels()}
                 onSavePreferences={() => void handleSaveAiPreferences()}
                 onTestConnection={() => void handleTestAiConnection()}

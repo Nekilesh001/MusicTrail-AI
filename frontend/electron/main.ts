@@ -244,7 +244,7 @@ function stopBackend(): void {
 }
 
 async function callBackend<T>(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   apiPath: string,
   body?: unknown
 ): Promise<T> {
@@ -311,10 +311,12 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid query arguments.");
       }
-      const { rootPath, artist, search } = args as {
+      const { rootPath, artist, search, mood, activity } = args as {
         rootPath?: unknown;
         artist?: unknown;
         search?: unknown;
+        mood?: unknown;
+        activity?: unknown;
       };
       const authorized = requireAuthorizedRoot(rootPath);
       const params = new URLSearchParams({ root_path: authorized });
@@ -323,6 +325,12 @@ function registerIpcHandlers(): void {
       }
       if (typeof search === "string" && search.trim()) {
         params.set("search", search.trim());
+      }
+      if (typeof mood === "string" && mood.trim()) {
+        params.set("mood", mood.trim());
+      }
+      if (typeof activity === "string" && activity.trim()) {
+        params.set("activity", activity.trim());
       }
       return callBackend("GET", `/api/library/tracks?${params.toString()}`);
     }
@@ -576,12 +584,14 @@ function registerIpcHandlers(): void {
       if (!args || typeof args !== "object") {
         throw new Error("Invalid playback ack payload.");
       }
-      const { threadId, requestId, status, track, error } = args as {
+      const { threadId, requestId, status, track, error, playbackSessionId, isResume } = args as {
         threadId?: unknown;
         requestId?: unknown;
         status?: unknown;
         track?: unknown;
         error?: unknown;
+        playbackSessionId?: unknown;
+        isResume?: unknown;
       };
       if (typeof requestId !== "string" || !requestId.trim()) {
         throw new Error("Invalid playback requestId.");
@@ -595,9 +605,185 @@ function registerIpcHandlers(): void {
         status,
         track: track && typeof track === "object" ? track : undefined,
         error: typeof error === "string" ? error : undefined,
+        playback_session_id: typeof playbackSessionId === "string" ? playbackSessionId : undefined,
+        is_resume: isResume === true,
       });
     }
   );
+
+  ipcMain.handle("musictrail:startAnalysis", async (event, args: unknown) => {
+    validateSender(event);
+    const { rootPath, mode, trackId, cloudEnrichment } = (args || {}) as {
+      rootPath?: unknown;
+      mode?: unknown;
+      trackId?: unknown;
+      cloudEnrichment?: unknown;
+    };
+    const authorized = requireAuthorizedRoot(rootPath);
+    return callBackend("POST", "/api/analysis/start", {
+      root_path: authorized,
+      mode: mode === "new" || mode === "track" ? mode : "all",
+      track_id: typeof trackId === "string" ? trackId : undefined,
+      cloud_enrichment: cloudEnrichment === true,
+    });
+  });
+
+  ipcMain.handle("musictrail:pauseAnalysis", async (event) => {
+    validateSender(event);
+    return callBackend("POST", "/api/analysis/pause", {});
+  });
+
+  ipcMain.handle("musictrail:resumeAnalysis", async (event) => {
+    validateSender(event);
+    return callBackend("POST", "/api/analysis/resume", {});
+  });
+
+  ipcMain.handle("musictrail:cancelAnalysis", async (event) => {
+    validateSender(event);
+    return callBackend("POST", "/api/analysis/cancel", {});
+  });
+
+  ipcMain.handle("musictrail:getAnalysisStatus", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/analysis/status");
+  });
+
+  ipcMain.handle("musictrail:updateTrackMoods", async (event, args: unknown) => {
+    validateSender(event);
+    const { trackId, moods, excludedMoods } = (args || {}) as {
+      trackId?: unknown;
+      moods?: unknown;
+      excludedMoods?: unknown;
+    };
+    if (typeof trackId !== "string" || !trackId.trim()) {
+      throw new Error("Invalid trackId.");
+    }
+    return callBackend("PUT", `/api/tracks/${encodeURIComponent(trackId.trim())}/moods`, {
+      moods: Array.isArray(moods) ? moods.filter((m): m is string => typeof m === "string") : [],
+      excluded_moods: Array.isArray(excludedMoods)
+        ? excludedMoods.filter((m): m is string => typeof m === "string")
+        : [],
+    });
+  });
+
+  ipcMain.handle("musictrail:submitTrackFeedback", async (event, args: unknown) => {
+    validateSender(event);
+    const { trackId, feedbackType, contextMood, contextActivity, reason } = (args || {}) as {
+      trackId?: unknown;
+      feedbackType?: unknown;
+      contextMood?: unknown;
+      contextActivity?: unknown;
+      reason?: unknown;
+    };
+    if (typeof trackId !== "string" || !trackId.trim() || typeof feedbackType !== "string") {
+      throw new Error("Invalid track feedback payload.");
+    }
+    return callBackend("POST", "/api/tracks/feedback", {
+      track_id: trackId.trim(),
+      feedback_type: feedbackType,
+      context_mood: typeof contextMood === "string" ? contextMood : undefined,
+      context_activity: typeof contextActivity === "string" ? contextActivity : undefined,
+      reason: typeof reason === "string" ? reason : undefined,
+    });
+  });
+
+  ipcMain.handle("musictrail:getLearnedPreferences", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/preferences/learned");
+  });
+
+  ipcMain.handle("musictrail:addLearnedPreference", async (event, args: unknown) => {
+    validateSender(event);
+    const { prefType, value } = (args || {}) as { prefType?: unknown; value?: unknown };
+    if (typeof prefType !== "string" || typeof value !== "string" || !value.trim()) {
+      throw new Error("Invalid learned preference.");
+    }
+    return callBackend("POST", "/api/preferences/learned", { pref_type: prefType, value: value.trim() });
+  });
+
+  ipcMain.handle("musictrail:resetLearnedPreferences", async (event) => {
+    validateSender(event);
+    return callBackend("DELETE", "/api/preferences/learned");
+  });
+
+  ipcMain.handle("musictrail:listConversations", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/conversations");
+  });
+
+  ipcMain.handle("musictrail:createConversation", async (event, title?: unknown) => {
+    validateSender(event);
+    return callBackend("POST", "/api/conversations", {
+      title: typeof title === "string" && title.trim() ? title.trim() : "New Conversation",
+    });
+  });
+
+  ipcMain.handle("musictrail:activateConversation", async (event, threadId: unknown) => {
+    validateSender(event);
+    if (typeof threadId !== "string" || !threadId.trim()) throw new Error("Invalid threadId.");
+    return callBackend("POST", `/api/conversations/${encodeURIComponent(threadId.trim())}/activate`, {});
+  });
+
+  ipcMain.handle("musictrail:renameConversation", async (event, args: unknown) => {
+    validateSender(event);
+    const { threadId, title } = (args || {}) as { threadId?: unknown; title?: unknown };
+    if (typeof threadId !== "string" || typeof title !== "string" || !title.trim()) {
+      throw new Error("Invalid rename arguments.");
+    }
+    return callBackend("PATCH", `/api/conversations/${encodeURIComponent(threadId.trim())}`, {
+      title: title.trim(),
+    });
+  });
+
+  ipcMain.handle("musictrail:deleteConversation", async (event, threadId: unknown) => {
+    validateSender(event);
+    if (typeof threadId !== "string" || !threadId.trim()) throw new Error("Invalid threadId.");
+    return callBackend("DELETE", `/api/conversations/${encodeURIComponent(threadId.trim())}`);
+  });
+
+  ipcMain.handle("musictrail:getConversationState", async (event, threadId: unknown) => {
+    validateSender(event);
+    if (typeof threadId !== "string" || !threadId.trim()) throw new Error("Invalid threadId.");
+    return callBackend("GET", `/api/conversations/${encodeURIComponent(threadId.trim())}/state`);
+  });
+
+  ipcMain.handle("musictrail:getPendingApprovals", async (event) => {
+    validateSender(event);
+    return callBackend("GET", "/api/agent/pending-approvals");
+  });
+
+  ipcMain.handle("musictrail:resumeAgentRun", async (event, args: unknown) => {
+    validateSender(event);
+    const { threadId, runId, decision, allowReplace, rejectedTrackIds } = (args || {}) as {
+      threadId?: unknown;
+      runId?: unknown;
+      decision?: unknown;
+      allowReplace?: unknown;
+      rejectedTrackIds?: unknown;
+    };
+    if (typeof threadId !== "string" || typeof runId !== "string" || typeof decision !== "string") {
+      throw new Error("Invalid agent resume payload.");
+    }
+    return callBackend("POST", "/api/agent/resume", {
+      thread_id: threadId,
+      run_id: runId,
+      decision,
+      allow_replace: allowReplace === true,
+      rejected_track_ids: Array.isArray(rejectedTrackIds)
+        ? rejectedTrackIds.filter((id): id is string => typeof id === "string")
+        : [],
+    });
+  });
+
+  ipcMain.handle("musictrail:getRecentlyPlayed", async (event, args?: unknown) => {
+    validateSender(event);
+    const { threadId, distinct } = (args || {}) as { threadId?: unknown; distinct?: unknown };
+    const params = new URLSearchParams({
+      thread_id: typeof threadId === "string" && threadId.trim() ? threadId.trim() : "default",
+      distinct: distinct === false ? "false" : "true",
+    });
+    return callBackend("GET", `/api/agent/recently-played?${params.toString()}`);
+  });
 
   ipcMain.handle(
     "musictrail:openPlaylistsFolder",

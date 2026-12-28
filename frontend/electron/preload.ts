@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld("musictrail", {
     rootPath: string;
     artist?: string;
     search?: string;
+    mood?: string;
+    activity?: string;
   }): Promise<{
     library_id: number;
     root_path: string;
@@ -155,7 +157,55 @@ contextBridge.exposeInMainWorld("musictrail", {
     status: "playing" | "paused" | "failed";
     track?: { track_id: string; title: string; artist: string } | null;
     error?: string;
+    playbackSessionId?: string;
+    isResume?: boolean;
   }) => ipcRenderer.invoke("musictrail:acknowledgePlayback", args),
+  startAnalysis: (args: {
+    rootPath: string;
+    mode?: "all" | "new" | "track";
+    trackId?: string;
+    cloudEnrichment?: boolean;
+  }) => ipcRenderer.invoke("musictrail:startAnalysis", args),
+  pauseAnalysis: () => ipcRenderer.invoke("musictrail:pauseAnalysis"),
+  resumeAnalysis: () => ipcRenderer.invoke("musictrail:resumeAnalysis"),
+  cancelAnalysis: () => ipcRenderer.invoke("musictrail:cancelAnalysis"),
+  getAnalysisStatus: () => ipcRenderer.invoke("musictrail:getAnalysisStatus"),
+  updateTrackMoods: (args: {
+    trackId: string;
+    moods: string[];
+    excludedMoods?: string[];
+  }) => ipcRenderer.invoke("musictrail:updateTrackMoods", args),
+  submitTrackFeedback: (args: {
+    trackId: string;
+    feedbackType: "good_match" | "not_a_match" | "like" | "dislike" | "exclude_mood";
+    contextMood?: string;
+    contextActivity?: string;
+    reason?: string;
+  }) => ipcRenderer.invoke("musictrail:submitTrackFeedback", args),
+  getLearnedPreferences: () => ipcRenderer.invoke("musictrail:getLearnedPreferences"),
+  addLearnedPreference: (args: { prefType: "preferred_artist" | "excluded_artist"; value: string }) =>
+    ipcRenderer.invoke("musictrail:addLearnedPreference", args),
+  resetLearnedPreferences: () => ipcRenderer.invoke("musictrail:resetLearnedPreferences"),
+  listConversations: () => ipcRenderer.invoke("musictrail:listConversations"),
+  createConversation: (title?: string) => ipcRenderer.invoke("musictrail:createConversation", title),
+  activateConversation: (threadId: string) =>
+    ipcRenderer.invoke("musictrail:activateConversation", threadId),
+  renameConversation: (args: { threadId: string; title: string }) =>
+    ipcRenderer.invoke("musictrail:renameConversation", args),
+  deleteConversation: (threadId: string) =>
+    ipcRenderer.invoke("musictrail:deleteConversation", threadId),
+  getConversationState: (threadId: string) =>
+    ipcRenderer.invoke("musictrail:getConversationState", threadId),
+  getPendingApprovals: () => ipcRenderer.invoke("musictrail:getPendingApprovals"),
+  resumeAgentRun: (args: {
+    threadId: string;
+    runId: string;
+    decision: "approve" | "reject" | "modify" | "cancel" | "alternatives";
+    allowReplace?: boolean;
+    rejectedTrackIds?: string[];
+  }) => ipcRenderer.invoke("musictrail:resumeAgentRun", args),
+  getRecentlyPlayed: (args?: { threadId?: string; distinct?: boolean }) =>
+    ipcRenderer.invoke("musictrail:getRecentlyPlayed", args),
   openPlaylistsFolder: (rootPath: string): Promise<boolean> =>
     ipcRenderer.invoke("musictrail:openPlaylistsFolder", rootPath),
 });

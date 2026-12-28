@@ -24,3 +24,9 @@ Working memory is persisted per `thread_id` in `agent_threads` (`state_json`) wi
 ## Mood-Based Search Foundation
 
 When a mood/vibe query returns zero literal metadata matches, the LangGraph loop fetches a bounded batch of up to 40 real library tracks and asks the LLM to select matching `track_id`s (`select_ranked_tracks`). Every returned `track_id` is validated against the SQLite candidate batch, and inferred mood is explicitly distinguished from verified metadata.
+
+
+## Milestone A Updates
+- Added `search_by_mood` action routing directly to `recommend_tracks()` instead of repeating literal `search_local_tracks` queries.
+- Separated `approval_gate` (`interrupt()`) and `apply_proposal` (`Command(resume=...)` + `execution_receipts` idempotency) nodes backed by `SqliteSaver` checkpoints.
+- Added `playback_session_id` and `is_resume` tracking to deduplicate `recently_played` on pause/resume. See [MEMORY_AND_HITL.md](MEMORY_AND_HITL.md).

@@ -504,4 +504,107 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
       })
     );
   });
+
+  it("supports mood/activity filters, music analysis controls, and HITL pending approval resume", async () => {
+    const api = createMockApi(false);
+    api.startAnalysis = vi.fn().mockResolvedValue({
+      library_id: 1,
+      status: "running",
+      mode: "all",
+      total_tracks: 2,
+      completed_count: 1,
+      cached_count: 0,
+      pending_count: 1,
+      failed_count: 0,
+      current_track_id: "t1",
+      current_track_title: "One",
+      last_error: null,
+    });
+    api.getAnalysisStatus = vi.fn().mockResolvedValue({
+      library_id: 1,
+      status: "completed",
+      mode: "all",
+      total_tracks: 2,
+      completed_count: 2,
+      cached_count: 0,
+      pending_count: 0,
+      failed_count: 0,
+      current_track_id: null,
+      current_track_title: null,
+      last_error: null,
+    });
+    api.listConversations = vi.fn().mockResolvedValue({
+      conversations: [
+        {
+          thread_id: "conv-1",
+          title: "Midnight Vibes",
+          created_at: "2026-12-28T00:00:00Z",
+          updated_at: "2026-12-28T00:00:00Z",
+          is_active: 1,
+        },
+      ],
+      active: {
+        thread_id: "conv-1",
+        title: "Midnight Vibes",
+        created_at: "2026-12-28T00:00:00Z",
+        updated_at: "2026-12-28T00:00:00Z",
+        is_active: 1,
+      },
+    });
+    api.getPendingApprovals = vi.fn().mockResolvedValue({
+      pending: [
+        {
+          run_id: "run-99",
+          thread_id: "conv-1",
+          original_goal: "Create playlist Midnight Vibes",
+          current_goal: "Create playlist Midnight Vibes",
+          execution_status: "awaiting_human_approval",
+          iteration_count: 1,
+          pending_approval_json: "{}",
+          updated_at: "2026-12-28T00:00:00Z",
+        },
+      ],
+    });
+    api.resumeAgentRun = vi.fn().mockResolvedValue({
+      thread_id: "conv-1",
+      run_id: "run-99",
+      execution_status: "completed",
+      goal_satisfied: true,
+      assistant_message: "Created playlist 'Midnight Vibes'.",
+    });
+    api.resetLearnedPreferences = vi.fn().mockResolvedValue({ ok: true });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByText("Select Music Folder")[0]);
+    await waitFor(() => expect(screen.getByText("One")).toBeInTheDocument());
+
+    // Mood filter triggers getTracks with mood
+    fireEvent.change(screen.getByLabelText("Filter by mood"), { target: { value: "Relaxing" } });
+    await waitFor(() =>
+      expect(api.getTracks).toHaveBeenCalledWith(expect.objectContaining({ mood: "Relaxing" }))
+    );
+
+    // Settings -> Analyze Library & Reset Learned Preferences
+    fireEvent.click(screen.getByText("Settings"));
+    expect(screen.getByTestId("music-analysis-settings")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Analyze Library"));
+    await waitFor(() => expect(api.startAnalysis).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Reset Learned Preferences"));
+    await waitFor(() => expect(api.resetLearnedPreferences).toHaveBeenCalled());
+
+    // AI Assistant -> Pending Approval banner -> Approve
+    fireEvent.click(screen.getByText("AI Assistant"));
+    await waitFor(() => expect(screen.getByTestId("pending-approvals-banner")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Approve"));
+    await waitFor(() =>
+      expect(api.resumeAgentRun).toHaveBeenCalledWith({
+        threadId: "conv-1",
+        runId: "run-99",
+        decision: "approve",
+      })
+    );
+  });
 });

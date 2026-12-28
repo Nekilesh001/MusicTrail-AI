@@ -1,6 +1,36 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, ListPlus, Loader2, Play } from "lucide-react";
+import { ChevronDown, ChevronRight, ListPlus, Loader2, Play, Tag } from "lucide-react";
 import type { ScanSummary, StatusMessage, TrackItem } from "../types";
+
+const MOOD_OPTIONS = [
+  "Happy",
+  "Sad",
+  "Emotional",
+  "Romantic",
+  "Relaxing",
+  "Energetic",
+  "Melancholic",
+  "Dreamy",
+  "Dark",
+  "Peaceful",
+  "Nostalgic",
+  "Intense",
+  "Motivational",
+  "Party",
+  "Unknown",
+];
+
+const ACTIVITY_OPTIONS = [
+  "Late Night Drive",
+  "Workout",
+  "Study",
+  "Travel",
+  "Sleep",
+  "Relaxation",
+  "Party",
+  "Morning",
+  "Focus",
+];
 
 function formatDuration(sec: number): string {
   const total = Math.max(0, Math.round(sec));
@@ -15,17 +45,22 @@ interface TrackTableProps {
   tracks: TrackItem[];
   artists: string[];
   selectedArtist: string;
+  selectedMood?: string;
+  selectedActivity?: string;
   searchQuery: string;
   selectedIds: Set<string>;
   currentTrackId?: string;
   scanSummary: ScanSummary | null;
   statusMessage: StatusMessage | null;
   onArtistChange: (artist: string) => void;
+  onMoodChange?: (mood: string) => void;
+  onActivityChange?: (activity: string) => void;
   onSearchChange: (search: string) => void;
   onToggleTrack: (trackId: string) => void;
   onClearSelection: () => void;
   onOpenPlaylistModal: () => void;
   onPlayTrack: (track: TrackItem) => void;
+  onEditTrackMoods?: (track: TrackItem, moods: string[]) => void;
 }
 
 export function TrackTable({
@@ -34,19 +69,26 @@ export function TrackTable({
   tracks,
   artists,
   selectedArtist,
+  selectedMood = "",
+  selectedActivity = "",
   searchQuery,
   selectedIds,
   currentTrackId,
   scanSummary,
   statusMessage,
   onArtistChange,
+  onMoodChange,
+  onActivityChange,
   onSearchChange,
   onToggleTrack,
   onClearSelection,
   onOpenPlaylistModal,
   onPlayTrack,
+  onEditTrackMoods,
 }: TrackTableProps) {
   const [reportExpanded, setReportExpanded] = useState(false);
+  const [editingTrack, setEditingTrack] = useState<TrackItem | null>(null);
+  const [draftMoods, setDraftMoods] = useState<string[]>([]);
 
   const hasNotices =
     scanSummary &&
@@ -92,6 +134,34 @@ export function TrackTable({
             </option>
           ))}
         </select>
+        {onMoodChange && (
+          <select
+            aria-label="Filter by mood"
+            value={selectedMood}
+            onChange={(e) => onMoodChange(e.target.value)}
+          >
+            <option value="">All Moods</option>
+            {MOOD_OPTIONS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        )}
+        {onActivityChange && (
+          <select
+            aria-label="Filter by activity"
+            value={selectedActivity}
+            onChange={(e) => onActivityChange(e.target.value)}
+          >
+            <option value="">All Activities</option>
+            {ACTIVITY_OPTIONS.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+        )}
         <input
           type="text"
           placeholder="Search title, artist, album, or path..."
@@ -233,19 +303,45 @@ export function TrackTable({
                       onChange={() => onToggleTrack(track.track_id)}
                     />
                   </td>
-                  <td>{track.title}</td>
+                  <td>
+                    <div>{track.title}</div>
+                    {track.moods && track.moods.length > 0 && (
+                      <div className="mood-chips" style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                        {track.moods.slice(0, 3).map((m) => (
+                          <span key={m.mood} className="status-pill" style={{ fontSize: 10, padding: "1px 6px" }}>
+                            {m.mood}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                   <td>{track.artist}</td>
                   <td>{track.album}</td>
                   <td>{track.fmt.toUpperCase()}</td>
                   <td>{formatDuration(track.duration_sec)}</td>
                   <td>
-                    <button
-                      type="button"
-                      aria-label={`Play ${track.title}`}
-                      onClick={() => onPlayTrack(track)}
-                    >
-                      <Play size={13} />
-                    </button>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        aria-label={`Play ${track.title}`}
+                        onClick={() => onPlayTrack(track)}
+                      >
+                        <Play size={13} />
+                      </button>
+                      {onEditTrackMoods && (
+                        <button
+                          type="button"
+                          aria-label={`Edit moods for ${track.title}`}
+                          title="Edit mood tags"
+                          onClick={() => {
+                            setEditingTrack(track);
+                            setDraftMoods((track.moods || []).map((m) => m.mood));
+                          }}
+                        >
+                          <Tag size={13} />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))
@@ -253,6 +349,50 @@ export function TrackTable({
           </tbody>
         </table>
       </div>
+
+      {editingTrack && onEditTrackMoods && (
+        <div className="modal-backdrop" role="dialog" aria-label="Edit Track Moods">
+          <div className="modal-dialog" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h3>Edit Moods: {editingTrack.title}</h3>
+            </div>
+            <div className="modal-body" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {MOOD_OPTIONS.filter((m) => m !== "Unknown").map((m) => {
+                const active = draftMoods.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={active ? "primary" : ""}
+                    onClick={() =>
+                      setDraftMoods((prev) =>
+                        prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]
+                      )
+                    }
+                  >
+                    {m}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="modal-footer">
+              <button type="button" onClick={() => setEditingTrack(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  onEditTrackMoods(editingTrack, draftMoods);
+                  setEditingTrack(null);
+                }}
+              >
+                Save Moods
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

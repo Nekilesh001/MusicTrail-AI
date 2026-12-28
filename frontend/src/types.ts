@@ -1,3 +1,15 @@
+export interface MoodLabel {
+  mood: string;
+  confidence: number;
+  source: string;
+}
+
+export interface ActivityLabel {
+  activity: string;
+  confidence: number;
+  source: string;
+}
+
 export interface TrackItem {
   track_id: string;
   library_id: number;
@@ -9,6 +21,51 @@ export interface TrackItem {
   fmt: string;
   file_size: number;
   mtime_ns: number;
+  moods?: MoodLabel[];
+  activities?: ActivityLabel[];
+  analysis_status?: string;
+  confidence?: number;
+  reason?: string;
+  low_confidence?: boolean;
+}
+
+export interface AnalysisProgress {
+  library_id: number | null;
+  status: "idle" | "running" | "paused" | "cancelled" | "completed" | "failed";
+  mode: string;
+  total_tracks: number;
+  completed_count: number;
+  cached_count: number;
+  pending_count: number;
+  failed_count: number;
+  current_track_id: string | null;
+  current_track_title: string | null;
+  last_error: string | null;
+}
+
+export interface ConversationItem {
+  thread_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  is_active: number;
+}
+
+export interface PendingApprovalRun {
+  run_id: string;
+  thread_id: string;
+  original_goal: string;
+  current_goal: string;
+  execution_status: string;
+  iteration_count: number;
+  pending_approval_json: string | null;
+  updated_at: string;
+}
+
+export interface LearnedPreference {
+  pref_type: string;
+  value: string;
+  created_at: string;
 }
 
 export interface ScanSummary {
@@ -178,6 +235,8 @@ export interface MusicTrailAPI {
     rootPath: string;
     artist?: string;
     search?: string;
+    mood?: string;
+    activity?: string;
   }) => Promise<{
     library_id: number;
     root_path: string;
@@ -267,6 +326,8 @@ export interface MusicTrailAPI {
     status: "playing" | "paused" | "failed";
     track?: CurrentTrack | null;
     error?: string;
+    playbackSessionId?: string;
+    isResume?: boolean;
   }) => Promise<{
     thread_id: string;
     request_id: string;
@@ -275,6 +336,69 @@ export interface MusicTrailAPI {
     execution_status: string;
     message: string;
   }>;
+  startAnalysis?: (args: {
+    rootPath: string;
+    mode?: "all" | "new" | "track";
+    trackId?: string;
+    cloudEnrichment?: boolean;
+  }) => Promise<AnalysisProgress>;
+  pauseAnalysis?: () => Promise<AnalysisProgress>;
+  resumeAnalysis?: () => Promise<AnalysisProgress>;
+  cancelAnalysis?: () => Promise<AnalysisProgress>;
+  getAnalysisStatus?: () => Promise<AnalysisProgress>;
+  updateTrackMoods?: (args: {
+    trackId: string;
+    moods: string[];
+    excludedMoods?: string[];
+  }) => Promise<{ ok: boolean; track_id: string; moods: string[] }>;
+  submitTrackFeedback?: (args: {
+    trackId: string;
+    feedbackType: "good_match" | "not_a_match" | "like" | "dislike" | "exclude_mood";
+    contextMood?: string;
+    contextActivity?: string;
+    reason?: string;
+  }) => Promise<{ ok: boolean }>;
+  getLearnedPreferences?: () => Promise<{
+    preferences: LearnedPreference[];
+    mood_categories: string[];
+    activity_tags: string[];
+  }>;
+  addLearnedPreference?: (args: {
+    prefType: "preferred_artist" | "excluded_artist";
+    value: string;
+  }) => Promise<{ ok: boolean }>;
+  resetLearnedPreferences?: () => Promise<{ ok: boolean }>;
+  listConversations?: () => Promise<{
+    conversations: ConversationItem[];
+    active: ConversationItem | null;
+  }>;
+  createConversation?: (title?: string) => Promise<{ conversation: ConversationItem }>;
+  activateConversation?: (threadId: string) => Promise<{ conversation: ConversationItem }>;
+  renameConversation?: (args: { threadId: string; title: string }) => Promise<{ ok: boolean }>;
+  deleteConversation?: (threadId: string) => Promise<{ ok: boolean }>;
+  getConversationState?: (threadId: string) => Promise<{
+    thread_id: string;
+    state: Record<string, unknown>;
+    pending_approvals: PendingApprovalRun[];
+  }>;
+  getPendingApprovals?: () => Promise<{ pending: PendingApprovalRun[] }>;
+  resumeAgentRun?: (args: {
+    threadId: string;
+    runId: string;
+    decision: "approve" | "reject" | "modify" | "cancel" | "alternatives";
+    allowReplace?: boolean;
+    rejectedTrackIds?: string[];
+  }) => Promise<{
+    thread_id: string;
+    run_id: string;
+    execution_status: string;
+    goal_satisfied: boolean;
+    assistant_message: string;
+  }>;
+  getRecentlyPlayed?: (args?: {
+    threadId?: string;
+    distinct?: boolean;
+  }) => Promise<{ items: Array<{ track_id: string; title: string; artist: string; played_at: string }>; total_events: number }>;
   openPlaylistsFolder: (rootPath: string) => Promise<boolean>;
 }
 

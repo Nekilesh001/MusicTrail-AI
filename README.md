@@ -6,7 +6,7 @@ MusicTrail AI is a Windows desktop application for local music library managemen
 
 ## Project Status
 
-Currently in **Stage 2: LLM Provider Integration & AI Command Center**. See [STATUS.md](STATUS.md) for current progress and [MusicTrail-Build.md](MusicTrail-Build.md) for the full specification.
+Currently in **Milestone A: Music Intelligence, Persistent Memory & Human-in-the-Loop**. See [STATUS.md](STATUS.md) for current progress, [docs/MUSIC_INTELLIGENCE.md](docs/MUSIC_INTELLIGENCE.md), [docs/MEMORY_AND_HITL.md](docs/MEMORY_AND_HITL.md), and [MusicTrail-Build.md](MusicTrail-Build.md) for the full specification.
 
 ## Architecture Overview
 

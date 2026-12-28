@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
-import { RefreshCw, Save } from "lucide-react";
-import type { DiscoveredModel, LLMProviderName, LLMStatus } from "../types";
+import { Activity, Pause, Play, RefreshCw, RotateCcw, Save, Square } from "lucide-react";
+import type {
+  AnalysisProgress,
+  DiscoveredModel,
+  LearnedPreference,
+  LLMProviderName,
+  LLMStatus,
+} from "../types";
 
 interface AISettingsProps {
   llmStatus: LLMStatus | null;
@@ -17,6 +23,16 @@ interface AISettingsProps {
   onFetchModels: () => void;
   onSavePreferences: () => void;
   onTestConnection: () => void;
+  rootPath?: string;
+  analysisProgress?: AnalysisProgress | null;
+  cloudEnrichment?: boolean;
+  learnedPrefs?: LearnedPreference[];
+  onStartAnalysis?: (mode: "all" | "new") => void;
+  onPauseAnalysis?: () => void;
+  onResumeAnalysis?: () => void;
+  onCancelAnalysis?: () => void;
+  onToggleCloudEnrichment?: (val: boolean) => void;
+  onResetPreferences?: () => void;
 }
 
 export function AISettings({
@@ -34,6 +50,16 @@ export function AISettings({
   onFetchModels,
   onSavePreferences,
   onTestConnection,
+  rootPath = "",
+  analysisProgress = null,
+  cloudEnrichment = false,
+  learnedPrefs = [],
+  onStartAnalysis,
+  onPauseAnalysis,
+  onResumeAnalysis,
+  onCancelAnalysis,
+  onToggleCloudEnrichment,
+  onResetPreferences,
 }: AISettingsProps) {
   const [modelSearch, setModelSearch] = useState("");
   const providerInfo = llmStatus?.providers[provider];
@@ -179,6 +205,105 @@ export function AISettings({
           </div>
         )}
       </div>
+
+      {onStartAnalysis && (
+        <div
+          className="card-body"
+          style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid var(--border)" }}
+          data-testid="music-analysis-settings"
+        >
+          <div className="panel-header" style={{ padding: 0, marginBottom: 8 }}>
+            <h3 style={{ display: "flex", alignItems: "center", gap: 6, margin: 0 }}>
+              <Activity size={16} />
+              <span>Music Analysis &amp; Personalization</span>
+            </h3>
+            {analysisProgress && (
+              <span className="status-pill">
+                {analysisProgress.status.toUpperCase()}
+              </span>
+            )}
+          </div>
+
+          <div className="muted">
+            Extracts local audio descriptors (BPM, energy, spectral centroid, dynamic range)
+            to power mood search. Audio files are never sent to the cloud.
+          </div>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={cloudEnrichment}
+              onChange={(e) => onToggleCloudEnrichment?.(e.target.checked)}
+            />
+            <span>Opt-in: Enrich mood tags with bounded LLM metadata batches</span>
+          </label>
+
+          <div className="button-row">
+            <button
+              type="button"
+              className="primary"
+              disabled={!rootPath || analysisProgress?.status === "running"}
+              onClick={() => onStartAnalysis("all")}
+            >
+              <Play size={14} />
+              <span>Analyze Library</span>
+            </button>
+            <button
+              type="button"
+              disabled={!rootPath || analysisProgress?.status === "running"}
+              onClick={() => onStartAnalysis("new")}
+            >
+              <span>Analyze New Songs</span>
+            </button>
+            {analysisProgress?.status === "running" && onPauseAnalysis && (
+              <button type="button" onClick={onPauseAnalysis}>
+                <Pause size={14} />
+                <span>Pause</span>
+              </button>
+            )}
+            {analysisProgress?.status === "paused" && onResumeAnalysis && (
+              <button type="button" onClick={onResumeAnalysis}>
+                <Play size={14} />
+                <span>Resume</span>
+              </button>
+            )}
+            {(analysisProgress?.status === "running" || analysisProgress?.status === "paused") &&
+              onCancelAnalysis && (
+                <button type="button" onClick={onCancelAnalysis}>
+                  <Square size={14} />
+                  <span>Cancel</span>
+                </button>
+              )}
+          </div>
+
+          {analysisProgress && analysisProgress.total_tracks > 0 && (
+            <div className="muted" role="status">
+              Progress: {analysisProgress.completed_count} / {analysisProgress.total_tracks} completed
+              {" · "}
+              {analysisProgress.cached_count} cached
+              {" · "}
+              {analysisProgress.pending_count} pending
+              {" · "}
+              {analysisProgress.failed_count} failed
+              {analysisProgress.current_track_title
+                ? ` — Analyzing: ${analysisProgress.current_track_title}`
+                : ""}
+            </div>
+          )}
+
+          {onResetPreferences && (
+            <div className="button-row" style={{ marginTop: 6 }}>
+              <span className="muted">
+                Learned preferences: {learnedPrefs.length} saved
+              </span>
+              <button type="button" onClick={onResetPreferences}>
+                <RotateCcw size={14} />
+                <span>Reset Learned Preferences</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

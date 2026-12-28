@@ -25,3 +25,11 @@
 ## Earlier Pre-Stabilization Findings (`MT-01` through `MT-11`)
 
 - `MT-01` Launch: PASS | `MT-02` Folder picker: PASS | `MT-03` Scan: PARTIAL (fixed) | `MT-04` Artist filter: NOT TESTED (now RT-03 PASS) | `MT-05` Playback: PASS | `MT-06` Seeking: FAIL (now RT-05 PASS) | `MT-07` Preview: PASS | `MT-08` Reject: FAIL UI-blocking (moved to modal) | `MT-09` Approve: FAIL UI-blocking (moved to modal) | `MT-10` Duplicate: BLOCKED | `MT-11` Persistence: BLOCKED (now RT-13 PASS).
+
+
+## Milestone A Manual Verification Checklist
+- [ ] Open Settings -> **Music Analysis & Personalization** -> click **Analyze Library** and verify progress updates (`completed`, `cached`, `failed`).
+- [ ] Open **My Library** -> filter by Mood (`Relaxing`, `Emotional`) and Activity (`Late Night Drive`), and click the Tag icon on a track to edit its moods.
+- [ ] Run `"Find five relaxing songs for a late-night drive"` in **AI Assistant** -> verify recommendation cards show mood tags, confidence, reason, **Good match**, **Not a match**, and **Edit mood**.
+- [ ] Request playlist creation -> verify **Pending Approval** persists across app restart -> click **Approve** once and verify the playlist is created on disk.
+- [ ] Play a track, pause, and resume -> verify `recently_played` does not duplicate the resumed session.

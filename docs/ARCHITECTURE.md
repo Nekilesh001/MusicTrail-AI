@@ -38,3 +38,8 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
      - Provider-independent interface (`GroqProvider`, `NvidiaProvider`) reading `.env` credentials server-side only, validating structured JSON decisions with Pydantic (`StructuredDecision`), and computing `requires_human_approval` in application code. See [docs/LLM_INTEGRATION.md](LLM_INTEGRATION.md).
    - **Unified Input & State Contracts** (`app/input_contracts.py`) & **LangGraph Agent** (`app/agent_runner.py`):
      - Normalizes `text`, `voice`, `bulk_text`, `txt_import`, and `csv_import` into `NormalizedCommand` and runs a bounded `StateGraph` loop (`decide` -> `execute` -> `evaluate`) with SQLite-persisted working memory (`agent_threads`) and verified playback acknowledgement (`/api/agent/playback-ack`). See [docs/AGENT_ARCHITECTURE.md](AGENT_ARCHITECTURE.md), [docs/LANGGRAPH_WORKFLOW.md](LANGGRAPH_WORKFLOW.md), and [docs/UNIFIED_INPUT_ARCHITECTURE.md](UNIFIED_INPUT_ARCHITECTURE.md).
+
+
+## Milestone A Additions
+- **Music Intelligence Engine (`backend/app/music_intelligence/`)**: Local audio descriptor extraction, hybrid mood/activity classification, constraint-aware recommendation, and background analysis service. See [MUSIC_INTELLIGENCE.md](MUSIC_INTELLIGENCE.md).
+- **Database Migrations v2 & v3 (`backend/app/database.py`)**: Added `track_audio_features`, `track_moods`, `track_activities`, `recommendation_feedback`, `user_preferences`, `conversations`, `agent_runs`, and `execution_receipts`.

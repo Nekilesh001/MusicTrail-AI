@@ -1,6 +1,24 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, ListPlus, Play, Sparkles } from "lucide-react";
-import type { AgentRunResult, LLMProviderName, TrackItem } from "../types";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ListPlus,
+  MessageSquarePlus,
+  Play,
+  Sparkles,
+  Tag,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+} from "lucide-react";
+import type {
+  AgentRunResult,
+  ConversationItem,
+  LLMProviderName,
+  PendingApprovalRun,
+  TrackItem,
+} from "../types";
 
 function formatDuration(sec: number): string {
   const total = Math.max(0, Math.round(sec));
@@ -33,6 +51,22 @@ interface CommandCenterProps {
   onPlayTrack: (track: TrackItem, queue: TrackItem[]) => void;
   onAddTrackToPlaylist: (trackId: string) => void;
   onOpenPlaylist: (name: string) => void;
+  conversations?: ConversationItem[];
+  activeThreadId?: string;
+  pendingApprovals?: PendingApprovalRun[];
+  onNewConversation?: () => void;
+  onSelectConversation?: (threadId: string) => void;
+  onDeleteConversation?: (threadId: string) => void;
+  onResumeApproval?: (
+    run: PendingApprovalRun,
+    decision: "approve" | "reject" | "cancel" | "alternatives"
+  ) => void;
+  onTrackFeedback?: (
+    track: TrackItem,
+    feedbackType: "good_match" | "not_a_match",
+    contextMood?: string
+  ) => void;
+  onEditTrackMoods?: (track: TrackItem, moods: string[]) => void;
 }
 
 export function CommandCenter({
@@ -52,6 +86,15 @@ export function CommandCenter({
   onPlayTrack,
   onAddTrackToPlaylist,
   onOpenPlaylist,
+  conversations = [],
+  activeThreadId = "default",
+  pendingApprovals = [],
+  onNewConversation,
+  onSelectConversation,
+  onDeleteConversation,
+  onResumeApproval,
+  onTrackFeedback,
+  onEditTrackMoods,
 }: CommandCenterProps) {
   const [expandedActivityIds, setExpandedActivityIds] = useState<Set<string>>(
     new Set()
@@ -103,6 +146,72 @@ export function CommandCenter({
       </div>
 
       <div className="card-body">
+        {onNewConversation && (
+          <div
+            className="button-row"
+            style={{ justifyContent: "space-between", flexWrap: "wrap", paddingBottom: 8, borderBottom: "1px solid var(--border)" }}
+            data-testid="conversation-bar"
+          >
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" onClick={onNewConversation}>
+                <MessageSquarePlus size={14} />
+                <span>New Chat</span>
+              </button>
+              {conversations.length > 0 && onSelectConversation && (
+                <select
+                  aria-label="Conversation history"
+                  value={activeThreadId}
+                  onChange={(e) => onSelectConversation(e.target.value)}
+                >
+                  {conversations.map((c) => (
+                    <option key={c.thread_id} value={c.thread_id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {conversations.length > 1 && onDeleteConversation && (
+                <button
+                  type="button"
+                  title="Delete conversation"
+                  aria-label="Delete conversation"
+                  onClick={() => onDeleteConversation(activeThreadId)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </div>
+            {pendingApprovals.length > 0 && (
+              <span className="status-pill ai">
+                {pendingApprovals.length} Pending Approval(s)
+              </span>
+            )}
+          </div>
+        )}
+
+        {pendingApprovals.length > 0 && onResumeApproval && (
+          <div className="banner" style={{ border: "1px solid var(--ai-accent, #8b5cf6)" }} data-testid="pending-approvals-banner">
+            {pendingApprovals.map((pa) => (
+              <div key={pa.run_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div>
+                  <strong>Pending Approval:</strong> {pa.current_goal || pa.original_goal}
+                </div>
+                <div className="button-row">
+                  <button type="button" className="primary" onClick={() => onResumeApproval(pa, "approve")}>
+                    <Check size={13} />
+                    <span>Approve</span>
+                  </button>
+                  <button type="button" onClick={() => onResumeApproval(pa, "reject")}>
+                    Reject
+                  </button>
+                  <button type="button" onClick={() => onResumeApproval(pa, "alternatives")}>
+                    Alternatives
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {messages.length === 0 ? (
           <div className="banner">
             <strong>Ask MusicTrail AI</strong>
@@ -214,9 +323,26 @@ export function CommandCenter({
                               <div className="muted">
                                 {track.artist} • {track.album} •{" "}
                                 {formatDuration(track.duration_sec)}
+                                {typeof track.confidence === "number"
+                                  ? ` • ${Math.round(track.confidence * 100)}% match`
+                                  : ""}
                               </div>
+                              {track.reason && (
+                                <div className="muted" style={{ fontSize: 12 }}>
+                                  {track.reason}
+                                </div>
+                              )}
+                              {track.moods && track.moods.length > 0 && (
+                                <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                  {track.moods.slice(0, 3).map((m) => (
+                                    <span key={m.mood} className="status-pill" style={{ fontSize: 10, padding: "1px 6px" }}>
+                                      {m.mood}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                            <div className="button-row">
+                            <div className="button-row" style={{ flexWrap: "wrap" }}>
                               <button
                                 type="button"
                                 aria-label={`Play ${track.title}`}
@@ -235,6 +361,47 @@ export function CommandCenter({
                                   {isSelected ? "Selected" : "Add to Playlist"}
                                 </span>
                               </button>
+                              {onTrackFeedback && (
+                                <>
+                                  <button
+                                    type="button"
+                                    title="Good match"
+                                    aria-label={`Good match ${track.title}`}
+                                    onClick={() => onTrackFeedback(track, "good_match")}
+                                  >
+                                    <ThumbsUp size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Not a match"
+                                    aria-label={`Not a match ${track.title}`}
+                                    onClick={() => onTrackFeedback(track, "not_a_match")}
+                                  >
+                                    <ThumbsDown size={13} />
+                                  </button>
+                                </>
+                              )}
+                              {onEditTrackMoods && (
+                                <button
+                                  type="button"
+                                  title="Edit mood"
+                                  aria-label={`Edit mood ${track.title}`}
+                                  onClick={() => {
+                                    const next = window.prompt(
+                                      `Enter comma-separated moods for "${track.title}":`,
+                                      (track.moods || []).map((m) => m.mood).join(", ")
+                                    );
+                                    if (next !== null) {
+                                      onEditTrackMoods(
+                                        track,
+                                        next.split(",").map((s) => s.trim()).filter(Boolean)
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <Tag size={13} />
+                                </button>
+                              )}
                             </div>
                           </div>
                         );

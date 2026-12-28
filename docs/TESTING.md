@@ -38,6 +38,17 @@ Every stage of MusicTrail AI is verified with automated tests using generated te
 - Provider-side JSON error recovery (`HTTP 400 json_validate_failed`) and malformed JSON 1-retry recovery.
 - Metadata-assisted mood candidate ranking with strict `track_id` validation.
 
+### Milestone A Tests (`backend/tests/test_milestone_a.py` & `frontend/src/App.test.tsx`)
+- Local audio feature extraction (Librosa/SoundFile/NumPy/SciPy), file-change cache invalidation, and graceful corrupt-file handling.
+- Scenarios 1–5 end-to-end:
+  1. Analyze temporary library -> mood recommendation -> human mood override -> survives re-analysis.
+  2. Multi-step mood playlist creation -> LangGraph `interrupt()` -> `Command(resume="approve")` -> M3U8 written.
+  3. Interrupted approval persisted in SQLite across restart -> approved once -> `execution_receipts` idempotency.
+  4. Rejected recommendation excluded from subsequent recommendation calls.
+  5. Shortfall reporting (`requested_count`, `matched_count`, `remaining_count`) & rejection writing no files.
+- Playback `recently_played` resume deduplication (`playback_session_id` + `is_resume`) and `good_match`/`not_a_match` + learned preference reset APIs.
+- Frontend Vitest coverage for mood/activity filters, Music Analysis controls, and HITL pending approval resume.
+
 ### Desktop & Build Checks
 - `npm --prefix frontend test` (Vitest component tests)
 - `npm --prefix frontend run test:e2e` (Playwright Electron E2E: 10 generated WAV fixtures, scan, filter, play, seek at 25%/50%/90%, 1-song playlist reject/approve, conflict detection, responsive viewports, restart persistence)

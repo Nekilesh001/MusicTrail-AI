@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Milestone A (Music Intelligence, Persistent Memory, HITL & Autonomous Execution):**
+  - Added `backend/app/music_intelligence/` (`audio_features.py`, `metadata.py`, `mood_classifier.py`, `recommendation.py`, `analysis_service.py`, `schemas.py`) using Librosa, SoundFile, NumPy, SciPy, and Mutagen for background audio descriptor extraction, representative-segment sampling, file-change caching, hybrid mood/activity classification, optional opt-in batch LLM enrichment, and constraint-aware recommendation.
+  - Added versioned SQLite migrations (v1–v3) in `backend/app/database.py` (`track_audio_features`, `track_moods`, `track_activities`, `recommendation_feedback`, `user_preferences`, `conversations`, `agent_runs`, `execution_receipts`) and upsert-based rescanning to preserve cached features and human mood labels.
+  - Added `search_by_mood` action, duplicate unsuccessful query prevention, and persistent LangGraph HITL (`SqliteSaver`, `interrupt()`, `Command(resume=...)`, `approval_gate` -> `apply_proposal` with `execution_receipts` idempotency) in `backend/app/agent_runner.py`.
+  - Fixed `recently_played` resume deduplication using `playback_session_id` and added `GET /api/agent/recently-played?distinct=true`.
+  - Added UI controls for Music Analysis & Personalization in `AISettings.tsx`, Mood/Activity filters & inline mood editor in `TrackTable.tsx`, and Conversation History, Pending Approval resume banner, and track recommendation feedback in `CommandCenter.tsx`.
+  - Added `docs/MUSIC_INTELLIGENCE.md`, `docs/MEMORY_AND_HITL.md`, `backend/tests/test_milestone_a.py` (8 tests covering Scenarios 1–5), and Vitest coverage in `frontend/src/App.test.tsx`.
+
+### Added (Earlier)
 - **Stage 3A.2 (LangGraph Loop, Verified Playback & Memory Retrieval):**
   - Replaced single-turn execution with a LangGraph `StateGraph` loop (`decide` -> `execute` -> `evaluate`, max 8 model decisions, 2 consecutive no-progress stop, cancellation) in `backend/app/agent_runner.py`.
   - Added playback execution & acknowledgement (`playback_command.request_id`, `awaiting_playback_confirmation`, `POST /api/agent/playback-ack`, explicit `audio.play()` promise handling in `AudioPlayer.tsx`, plus `pause_playback`, `resume_playback`, `next_track`, `previous_track`).

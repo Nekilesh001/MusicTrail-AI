@@ -1,8 +1,8 @@
 # MusicTrail AI — Development Status
 
-**Current Stage:** Stage 3A.2 — Autonomous Agent Execution, Verification & Memory Corrections (Complete — Awaiting Review)
+**Current Stage:** Milestone A — Music Intelligence, Persistent Memory, Human-in-the-Loop & Autonomous Execution (Complete — Awaiting Review)
 **Active Branch:** `dev`
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-28
 
 ## Stage Overview
 
@@ -16,8 +16,8 @@
 | Stabilization | Playlist modal dialog, audio seeking fix, custom player, scanner report, sidebar UI & Electron E2E | Done |
 | QA & Storage | Physical playlist folder mode, storage mode proposal binding, clear messages & Groq/NVIDIA `/models` discovery | Done |
 | Stage 3A | Actual tool execution, SQLite thread memory & conversational AI Assistant | Done |
-| Stage 3A.2 | LangGraph `StateGraph` loop, verified playback ack, memory retrieval, JSON recovery & mood ranking | Done (Awaiting Review) |
-| Stage 3B+ | Full LangGraph interrupt/resume autonomous execution | Pending |
+| Stage 3A.2 | LangGraph `StateGraph` loop, verified playback ack, memory retrieval, JSON recovery & mood ranking | Done |
+| Milestone A | Music Intelligence Engine, Hybrid Mood/Activity Classification, Personalization, Persistent LangGraph HITL & Playback Deduplication | Done (Awaiting Review) |
 | Stage 4 | Online discovery (MusicBrainz & ListenBrainz) | Pending |
 | Stage 5 | Licensed downloads (Jamendo) | Pending |
 | Stage 6 | Physical organization and library management | Pending |
@@ -34,9 +34,9 @@
 ## Test Commands & Results
 
 1. **Backend pytest suite** (`$env:PYTHONPATH="backend"; .\.venv\Scripts\python.exe -m pytest backend\tests -v`):
-   - **Result:** `78 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
+   - **Result:** `86 passed, 1 skipped` (`test_stage2_live_opt_in.py` skipped without `RUN_LIVE_LLM_TESTS=1`).
 2. **Frontend Vitest suite** (`Set-Location frontend; npm test`):
-   - **Result:** `7 passed` (`src/App.test.tsx`).
+   - **Result:** `8 passed` (`src/App.test.tsx`).
 3. **Frontend TypeScript & production build** (`Set-Location frontend; npm run typecheck; npm run build`):
    - **Result:** Passed with 0 TypeScript errors and clean Vite + Electron CommonJS build.
 4. **Playwright Electron E2E** (`Set-Location frontend; npm run test:e2e`):
