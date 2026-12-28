@@ -828,6 +828,25 @@ test("Electron desktop E2E: inline mood approval card appears immediately and en
     await page.getByLabel("AI Command Input").fill("Find romantic songs");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.getByTestId("assistant-track-results").getByText(/Track_Romantic/)).toBeVisible({ timeout: 15000 });
+
+    // Verify authorized download IPC bridge methods & Music Inbox UI
+    const bridgeTypes = await page.evaluate(() => ({
+      dl: typeof window.musictrail.downloadAuthorizedAudio,
+      cancel: typeof window.musictrail.cancelAuthorizedDownload,
+      status: typeof window.musictrail.getAuthorizedDownloadStatus,
+    }));
+    expect(bridgeTypes.dl).toBe("function");
+    expect(bridgeTypes.cancel).toBe("function");
+    expect(bridgeTypes.status).toBe("function");
+
+    await page.getByRole("button", { name: "Music Inbox", exact: true }).click();
+    await expect(page.getByTestId("authorized-download-panel")).toBeVisible({ timeout: 10000 });
+    await page.getByLabel("Authorized audio URL").fill("https://www.youtube.com/watch?v=blocked");
+    await page.getByLabel("Target filename").fill("blocked.mp3");
+    await page.getByLabel("I confirm these recordings are authorized for download").check();
+    await page.getByRole("button", { name: "Preview Download" }).click();
+    await page.getByRole("button", { name: "Approve & Download" }).click();
+    await expect(page.getByText(/Protected streaming domain/i)).toBeVisible({ timeout: 10000 });
   } finally {
     await electronApp.close();
     fs.rmSync(tmpBase, { recursive: true, force: true });

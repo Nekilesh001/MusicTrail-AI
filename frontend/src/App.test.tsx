@@ -930,4 +930,94 @@ describe("MusicTrail Desktop UI & Stabilization Regression Tests", () => {
     );
     expect(screen.getByRole("button", { name: "Force Full Reanalysis" })).toBeInTheDocument();
   });
+
+  it("renders interactive online candidate cards and supports authorized download preview/approval in Music Inbox", async () => {
+    const api = createMockApi(true);
+    api.downloadAuthorizedAudio = vi.fn().mockResolvedValue({
+      imported: { inbox_id: "inb-dl-1", status: "unorganized", source_type: "authorized_download" },
+    });
+    api.runAgentCommand = vi.fn().mockResolvedValue({
+      thread_id: "t-online",
+      run_id: "run-online",
+      provider: "groq",
+      model: "openai/gpt-oss-20b",
+      assistant_message: "Found 1 online metadata match(es) on MusicBrainz.",
+      tracks: [],
+      online_candidates: [
+        {
+          mbid: "mbid-999",
+          title: "Online Track",
+          artist: "Remote Artist",
+          album: "Remote Album",
+          duration_sec: 210,
+          source: "MusicBrainz",
+          availability_status: "online_metadata",
+          local_track_id: null,
+          authorized_download_url: null,
+        },
+      ],
+      playlists: [],
+      playback_command: null,
+      selected_track_ids: [],
+      playlist_proposal_request: null,
+      clarification_options: [],
+      clarification_actions: [],
+      activity: {
+        user_intent: "Search online for Online Track",
+        selected_action: "search_online_music",
+        parameters: { query: "Online Track" },
+        goal_description: "Search online for Online Track",
+        target_count: 1,
+        explanation: "Searching MusicBrainz.",
+        requires_human_approval: false,
+        action_status: "ready_for_preview",
+        is_implemented: true,
+        execution_status: "completed",
+        iterations: 1,
+        steps: [],
+        observations: [],
+        requested_count: 1,
+        matched_count: 1,
+        remaining_count: 0,
+        goal_satisfied: true,
+      },
+    });
+    window.musictrail = api;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Backend Ready")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("AI Assistant"));
+    fireEvent.change(screen.getByLabelText("AI Command Input"), {
+      target: { value: "Search online for Online Track" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    await waitFor(() => expect(screen.getByTestId("assistant-online-candidates")).toBeInTheDocument());
+    expect(screen.getByText("Source: MusicBrainz")).toBeInTheDocument();
+    expect(screen.getByText("Online Metadata Only")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Music Inbox"));
+    await waitFor(() => expect(screen.getByTestId("authorized-download-panel")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Authorized audio URL"), {
+      target: { value: "https://archive.org/download/cc0/sample.mp3" },
+    });
+    fireEvent.change(screen.getByLabelText("Target filename"), {
+      target: { value: "sample.mp3" },
+    });
+    fireEvent.click(screen.getByLabelText("I confirm these recordings are authorized for download"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Download" }));
+
+    await waitFor(() => expect(screen.getByTestId("authorized-download-queue")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Download" }));
+    await waitFor(() =>
+      expect(api.downloadAuthorizedAudio).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://archive.org/download/cc0/sample.mp3",
+          filename: "sample.mp3",
+        })
+      )
+    );
+  });
 });
