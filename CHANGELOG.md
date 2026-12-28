@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added & Fixed
+- **Final Implementation & Completion (Phases 1–13):**
+  - **Relevance vs. Confidence & Zero-Evidence Exclusion (`CommandCenter.tsx`, `recommendation.py`):** Displayed recommendation `score` (`Relevance`) separately from classification `confidence` (`Class. conf.`), removed zero-evidence candidates from `low_confidence_suggestions`, enforced `requested_count`/`matched_count`/`remaining_count` in `find_similar_local_tracks`, and rejected empty HITL modifications in `apply_proposal_node`.
+  - **Multi-Feature Similarity Engine (`backend/app/music_intelligence/similarity.py`):** Added weighted multi-feature similarity (`audio_features` 35%, `mood` 25%, `energy_valence` 15%, half/double-time-aware `tempo` 10%, `genre` 10%, `user_preference` 5%) with missing-feature weight renormalization, artist diversity, seed/duplicate exclusion, and `more_emotional` / `less_energetic` nudges.
+  - **Enrichment Stats & Controls (`database.py`, `analysis_service.py`, `main.py`, `AISettings.tsx`):** Added `GET /api/analysis/stats`, `enrich_missing` and `force_all` analysis modes, error surfacing in `last_error`, and Settings UI stats + controls.
+  - **Authorized Atomic Download & New Agent Tools (`inbox_service.py`, `agent_runner.py`, `llm/schemas.py`):** Added `download_authorized_audio` (`POST /api/inbox/download`) with `.part` atomic staging, disk-space check, and Mutagen verification; added `get_artist_top_tracks`, `add_to_playlist`, `remember_preference`, `get_preferences`, `forget_preference`, `import_music`, and `bulk_import_music`.
+  - **Windows Packaging & Documentation:** Added `backend/musictrail_backend.spec`, `electron-builder` NSIS config in `frontend/package.json`, packaged backend launcher in `frontend/electron/main.ts`, `scripts/build_windows.ps1`, and comprehensive docs (`DATABASE_SCHEMA.md`, `API_REFERENCE.md`, `INSTALLATION.md`, `PROJECT_PRESENTATION.md`).
+  - **Tests:** Added `backend/tests/test_final_completion.py` (3 tests) and Vitest coverage in `frontend/src/App.test.tsx` (12 tests total).
+
 ### Fixed & Added
 - **Milestone B.1.1 (Independent Code Review Corrections):**
   - **Goal Completion & Multi-step Continuation (`agent_runner.py`):** Preserved `requested_count`, `matched_count`, and `remaining_count` in `continue_agent_search()` so partial matches stay `insufficient_results` unless explicitly accepted via `accept_available_results`. Persisted search contexts for `search_local_tracks`, `search_by_mood`, and `find_similar_local_tracks`, issuing chained `next_run_id` contexts while rejecting stale/replayed runs.

@@ -48,3 +48,6 @@ MusicTrail AI is a local-first Windows desktop application composed of two coope
 ## Milestone B Architecture
 - **Migration v4 (`backend/app/database.py`)**: `bulk_batches`, `bulk_batch_items`, `inbox_items`, `organization_history`, and `metadata_cache`.
 - **Services**: `bulk_service.py`, `voice_service.py` (Faster-Whisper), `discovery_service.py` (MusicBrainz/ListenBrainz/Cover Art Archive), `inbox_service.py` (`watchdog`), `organization_service.py`, and `telegram_service.py`.
+
+- **Similarity & Packaging**: `music_intelligence/similarity.py` (weighted multi-feature ranking with renormalization), `inbox_service.py` (`download_authorized_audio` atomic `.part` staging), `backend/musictrail_backend.spec`, `frontend/package.json` (`electron-builder` NSIS), and `scripts/build_windows.ps1`.
+- **Extended Documentation**: See [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md), [API_REFERENCE.md](API_REFERENCE.md), [INSTALLATION.md](INSTALLATION.md), and [PROJECT_PRESENTATION.md](PROJECT_PRESENTATION.md).
