@@ -35,12 +35,19 @@ Allowed values for "selected_action":
 12. "get_recently_played" — parameters: {"limit": int (optional)}
 13. "get_selection" — parameters: {}
 14. "update_selection" — parameters: {"mode": "add_all" | "add_indices" | "remove_indices" | "clear", "indices": [int] (1-based indices, optional)}
-15. "select_ranked_tracks" — parameters: {"track_ids": [str], "inferred_mood": str (optional)} (ONLY use when candidate_tracks are provided in context!)
-16. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)} (planned for Stage 4)
-17. "find_similar_music" — parameters: {"seed_track": str (optional), "artist": str (optional)} (planned for Stage 4)
-18. "organize_library" — parameters: {"strategy": "artist" | "language_artist" | "playlist"} (planned for Stage 6)
-19. "request_clarification" — parameters: {"question": str}
-20. "unsupported_request" — parameters: {"reason": str}
+16. "select_ranked_tracks" — parameters: {"track_ids": [str], "inferred_mood": str (optional)} (ONLY use when candidate_tracks are provided in context!)
+17. "get_track_intelligence" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional)} (Inspect mood, language, genre, audio features of a track)
+18. "explain_recommendation" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional)} (Explain why a track was recommended)
+19. "update_track_mood" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional), "moods": [str], "excluded_moods": [str] (optional)} (Requires human approval!)
+20. "update_track_language" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional), "language": str} (Requires human approval!)
+21. "find_similar_local_tracks" — parameters: {"title": str (optional), "track_id": str (optional), "index": int (optional), "limit": int (optional)}
+22. "refine_search" — parameters: {"mood": str (optional), "activity": str (optional), "artist": str (optional), "language": str (optional), "limit": int (optional)}
+23. "relax_constraints" — parameters: {"relax_type": "include_related_moods" | "include_unknown_language" | "drop_artist" | "drop_language"}
+24. "search_online_music" — parameters: {"query": str (optional), "artist": str (optional)} (planned)
+25. "find_similar_music" — parameters: {"seed_track": str (optional), "artist": str (optional)} (planned)
+26. "organize_library" — parameters: {"strategy": "artist" | "language_artist" | "playlist"} (planned)
+27. "request_clarification" — parameters: {"question": str}
+28. "unsupported_request" — parameters: {"reason": str}
 
 Rules:
 - Use working_memory (last_searched_artist, search_history, last_search_results, current_playback, selected_tracks) to answer memory questions ("What was the last artist I searched for?") and follow-ups ("play the first one", "pause", "resume", "next song").

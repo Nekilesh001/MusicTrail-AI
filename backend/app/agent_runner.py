@@ -16,12 +16,14 @@ from langgraph.types import Command, interrupt
 from .database import (
     create_playlist_proposal,
     get_agent_run,
+    get_agent_search_context,
     get_connection,
     get_library_by_id,
     get_library_by_root,
     get_playlist_proposal,
     get_preferences,
     get_receipt_by_proposal,
+    get_track_intelligence_detail,
     get_track_with_library,
     get_tracks_by_ids,
     list_artists,
@@ -29,16 +31,21 @@ from .database import (
     load_agent_thread_state,
     query_tracks,
     record_execution_receipt,
+    save_agent_search_context,
     save_agent_thread_state,
+    set_human_track_moods,
+    update_agent_search_context_status,
     update_playlist_proposal_status,
     upsert_agent_run,
     upsert_conversation,
     upsert_playlist,
+    upsert_track_language,
 )
 from .input_contracts import AgentConversationState, InputType, normalize_text_command
 from .llm.base import LLMProvider
 from .llm.schemas import StructuredDecision, compute_action_metadata
-from .music_intelligence.recommendation import recommend_tracks
+from .music_intelligence.mood_classifier import normalize_language
+from .music_intelligence.recommendation import normalize_mood, recommend_tracks
 from .playlists import (
     build_playlist_preview,
     compute_file_fingerprint,
@@ -208,6 +215,65 @@ def _last_searched_artist(search_history: list[dict[str, Any]]) -> str | None:
         if entry.get("artist"):
             return str(entry["artist"])
     return None
+
+
+def _resolve_track_from_context(
+    db_path: Path,
+    root_path: str | None,
+    params: dict[str, Any],
+    last_results: list[dict[str, Any]],
+    current_playback: dict[str, Any],
+) -> tuple[str, dict[str, Any] | list[dict[str, Any]] | None]:
+    """Resolve a track by ID, 1-based index, normalized partial title, or active playback."""
+    if params.get("track_id"):
+        with get_connection(db_path) as conn:
+            tr = get_track_with_library(conn, str(params["track_id"]))
+        return ("found", tr) if tr else ("none", None)
+
+    if params.get("index") is not None:
+        idx = int(params["index"]) - 1
+        if 0 <= idx < len(last_results):
+            return ("found", last_results[idx])
+        return ("none", None)
+
+    title_q = str(params.get("title") or "").strip().lower()
+    if title_q:
+        # 1. Check recent results first
+        recent_matches = [
+            t for t in last_results if title_q in str(t.get("title") or "").lower()
+        ]
+        if len(recent_matches) == 1:
+            return ("found", recent_matches[0])
+        if len(recent_matches) > 1:
+            return ("ambiguous", recent_matches[:5])
+
+        # 2. Check full library
+        if root_path and root_path.strip():
+            resolved_root = str(Path(root_path).resolve())
+            with get_connection(db_path) as conn:
+                lib = get_library_by_root(conn, resolved_root)
+                if lib:
+                    all_tracks = query_tracks(conn, int(lib["id"]))
+                    exact = [t for t in all_tracks if str(t.get("title") or "").strip().lower() == title_q]
+                    if len(exact) == 1:
+                        return ("found", exact[0])
+                    partial = [t for t in all_tracks if title_q in str(t.get("title") or "").lower()]
+                    if len(partial) == 1:
+                        return ("found", partial[0])
+                    if len(partial) > 1:
+                        return ("ambiguous", partial[:5])
+        return ("none", None)
+
+    if current_playback.get("track_id"):
+        with get_connection(db_path) as conn:
+            tr = get_track_with_library(conn, str(current_playback["track_id"]))
+        if tr:
+            return ("found", tr)
+
+    if len(last_results) == 1:
+        return ("found", last_results[0])
+
+    return ("none", None)
 
 
 def _build_agent_graph(db_path: Path, provider: LLMProvider):
@@ -412,15 +478,58 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                 "Change mood or criteria",
                                 "Cancel the request",
                             ]
+                            save_agent_search_context(
+                                conn,
+                                run_id=gs["run_id"],
+                                thread_id=gs["thread_id"],
+                                context={
+                                    "original_goal": decision.goal_description,
+                                    "mood": params.get("mood"),
+                                    "activity": params.get("activity"),
+                                    "artist": params.get("artist"),
+                                    "language": params.get("language"),
+                                    "requested_count": requested_count or params.get("limit") or 5,
+                                    "excluded_artists": params.get("excluded_artists", []),
+                                    "rejected_track_ids": wm_state.get("rejected_tracks", []),
+                                    "previous_results": [t["track_id"] for t in low_conf],
+                                    "root_path": gs["root_path"],
+                                },
+                            )
                         elif result_count == 0:
                             execution_status = "insufficient_results"
-                            step_outcome = "Found 0 matching tracks for the requested mood/constraints."
-                            assistant_message = "No matching tracks were found for those mood and constraint criteria."
+                            unk_note = (
+                                f" ({rec['unknown_language_count']} track(s) have Unknown language.)"
+                                if rec.get("unknown_language_count")
+                                else ""
+                            )
+                            step_outcome = f"Found 0 matching tracks for the requested mood/constraints.{unk_note}"
+                            assistant_message = (
+                                f"No matching tracks were found for those mood and constraint criteria.{unk_note}"
+                            )
                             clarification_options = [
                                 "Relax constraints",
                                 "Change search criteria",
                                 "Cancel the request",
                             ]
+                            if rec.get("unknown_language_count"):
+                                clarification_options.insert(0, "Include unknown-language tracks")
+                            save_agent_search_context(
+                                conn,
+                                run_id=gs["run_id"],
+                                thread_id=gs["thread_id"],
+                                context={
+                                    "original_goal": decision.goal_description,
+                                    "mood": params.get("mood"),
+                                    "activity": params.get("activity"),
+                                    "artist": params.get("artist"),
+                                    "language": params.get("language"),
+                                    "requested_count": requested_count or params.get("limit") or 5,
+                                    "excluded_artists": params.get("excluded_artists", []),
+                                    "rejected_track_ids": wm_state.get("rejected_tracks", []),
+                                    "previous_results": [t["track_id"] for t in found_recs],
+                                    "root_path": gs["root_path"],
+                                },
+                            )
                         elif requested_count is not None and result_count < requested_count:
                             execution_status = "insufficient_results"
                             step_outcome = f"Found {result_count} of {requested_count} requested mood match(es)."
@@ -433,6 +542,23 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                                 "Change search criteria",
                                 "Cancel the request",
                             ]
+                            save_agent_search_context(
+                                conn,
+                                run_id=gs["run_id"],
+                                thread_id=gs["thread_id"],
+                                context={
+                                    "original_goal": decision.goal_description,
+                                    "mood": params.get("mood"),
+                                    "activity": params.get("activity"),
+                                    "artist": params.get("artist"),
+                                    "language": params.get("language"),
+                                    "requested_count": requested_count or params.get("limit") or 5,
+                                    "excluded_artists": params.get("excluded_artists", []),
+                                    "rejected_track_ids": wm_state.get("rejected_tracks", []),
+                                    "previous_results": [t["track_id"] for t in found_recs],
+                                    "root_path": gs["root_path"],
+                                },
+                            )
                             pending_goal = {
                                 "goal": decision.goal_description,
                                 "requested_count": requested_count,
@@ -910,6 +1036,175 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
                     "Search for songs or select tracks first."
                 )
 
+        elif action in {"get_track_intelligence", "explain_recommendation"}:
+            status_res, target = _resolve_track_from_context(
+                db_path, gs["root_path"], params, last_results, current_playback
+            )
+            if status_res == "ambiguous" and isinstance(target, list):
+                execution_status = "clarification_needed"
+                titles = ", ".join(f"'{t['title']}' ({t['artist']})" for t in target[:4])
+                assistant_message = f"Multiple tracks matched: {titles}. Which one did you mean?"
+                step_outcome = f"Ambiguous track lookup ({len(target)} matches)."
+            elif status_res != "found" or not isinstance(target, dict):
+                execution_status = "no_match"
+                assistant_message = "Could not find that track in your library or recent results."
+                step_outcome = "Track not found."
+            else:
+                with get_connection(db_path) as conn:
+                    detail = get_track_intelligence_detail(conn, str(target["track_id"]))
+                if not detail:
+                    execution_status = "no_match"
+                    assistant_message = "Track intelligence record not found."
+                    step_outcome = "Missing intelligence record."
+                else:
+                    made_progress = True
+                    goal_satisfied = True
+                    result_count = 1
+                    moods_str = ", ".join(
+                        f"{m['mood']} ({m['source']}, {int(m['confidence']*100)}%)"
+                        for m in detail["moods"]
+                        if not m.get("is_excluded")
+                    ) or "Unknown"
+                    acts_str = ", ".join(a["activity"] for a in detail["activities"]) or "None"
+                    if action == "explain_recommendation":
+                        ev = detail.get("evidence_summary") or "No audio/metadata evidence recorded yet."
+                        assistant_message = (
+                            f"'{detail['title']}' by {detail['artist']} — Language: {detail['language']} "
+                            f"({detail['language_source']}); Moods: {moods_str}; Activities: {acts_str}. "
+                            f"Evidence: {ev}"
+                        )
+                    else:
+                        assistant_message = (
+                            f"Intelligence for '{detail['title']}' ({detail['artist']}): "
+                            f"Moods: {moods_str} | Language: {detail['language']} ({detail['language_source']}) | "
+                            f"BPM: {detail.get('bpm') or 'N/A'} | Activities: {acts_str}."
+                        )
+                    step_outcome = f"Inspected intelligence for '{detail['title']}'."
+
+        elif action in {"update_track_mood", "update_track_language"}:
+            status_res, target = _resolve_track_from_context(
+                db_path, gs["root_path"], params, last_results, current_playback
+            )
+            if status_res == "ambiguous" and isinstance(target, list):
+                execution_status = "clarification_needed"
+                titles = ", ".join(f"'{t['title']}' ({t['artist']})" for t in target[:4])
+                assistant_message = f"Multiple tracks matched: {titles}. Which track should be updated?"
+                step_outcome = f"Ambiguous track lookup ({len(target)} matches)."
+            elif status_res != "found" or not isinstance(target, dict):
+                execution_status = "no_match"
+                assistant_message = "Could not identify which track to update."
+                step_outcome = "Target track not found."
+            else:
+                prop_id = uuid.uuid4().hex
+                if action == "update_track_mood":
+                    norm_moods = [normalize_mood(m) or m for m in params.get("moods", [])]
+                    pending_approval = {
+                        "proposal_id": prop_id,
+                        "operation_type": "update_track_mood",
+                        "track_id": str(target["track_id"]),
+                        "title": str(target["title"]),
+                        "moods": norm_moods,
+                        "excluded_moods": list(params.get("excluded_moods", [])),
+                    }
+                    assistant_message = (
+                        f"Prepared mood update for '{target['title']}': {', '.join(norm_moods)}. "
+                        "Please approve or reject this change."
+                    )
+                else:
+                    lang_name, lang_code = normalize_language(str(params["language"]))
+                    if lang_name == "Unknown":
+                        lang_name = str(params["language"]).strip().title()
+                    pending_approval = {
+                        "proposal_id": prop_id,
+                        "operation_type": "update_track_language",
+                        "track_id": str(target["track_id"]),
+                        "title": str(target["title"]),
+                        "language": lang_name,
+                        "language_code": lang_code,
+                    }
+                    assistant_message = (
+                        f"Prepared language update for '{target['title']}' to {lang_name}. "
+                        "Please approve or reject this change."
+                    )
+                execution_status = "awaiting_human_approval"
+                made_progress = True
+                result_count = 1
+                step_outcome = f"Prepared {action} proposal for '{target['title']}' (awaiting human approval)."
+
+        elif action == "find_similar_local_tracks":
+            status_res, target = _resolve_track_from_context(
+                db_path, gs["root_path"], params, last_results, current_playback
+            )
+            if status_res != "found" or not isinstance(target, dict) or not gs["root_path"]:
+                execution_status = "no_match"
+                assistant_message = "Could not identify a seed track in your scanned library."
+                step_outcome = "Seed track not found."
+            else:
+                resolved_root = str(Path(gs["root_path"]).resolve())
+                with get_connection(db_path) as conn:
+                    lib = get_library_by_root(conn, resolved_root)
+                    detail = get_track_intelligence_detail(conn, str(target["track_id"])) if lib else None
+                    if lib and detail:
+                        seed_mood = next(
+                            (m["mood"] for m in detail["moods"] if not m.get("is_excluded") and m["mood"] != "Unknown"),
+                            None,
+                        )
+                        seed_act = detail["activities"][0]["activity"] if detail["activities"] else None
+                        rec = recommend_tracks(
+                            conn,
+                            library_id=int(lib["id"]),
+                            mood=seed_mood,
+                            activity=seed_act,
+                            rejected_track_ids=[str(target["track_id"])],
+                            include_related_moods=True,
+                            limit=params.get("limit") or 5,
+                        )
+                        matched_tracks = rec["matches"]
+                        last_results = matched_tracks
+                        result_count = len(matched_tracks)
+                        made_progress = result_count > 0
+                        goal_satisfied = result_count > 0
+                        assistant_message = (
+                            f"Found {result_count} track(s) with a similar vibe to '{detail['title']}'."
+                            if result_count > 0
+                            else f"No similar tracks found for '{detail['title']}' yet (try running Music Analysis)."
+                        )
+                        step_outcome = f"Found {result_count} similar track(s)."
+                    else:
+                        execution_status = "blocked"
+                        assistant_message = "Library is not scanned."
+                        step_outcome = assistant_message
+
+        elif action in {"refine_search", "relax_constraints"}:
+            if not gs["root_path"]:
+                execution_status = "blocked"
+                assistant_message = "No music folder selected."
+                step_outcome = assistant_message
+            else:
+                resolved_root = str(Path(gs["root_path"]).resolve())
+                with get_connection(db_path) as conn:
+                    lib = get_library_by_root(conn, resolved_root)
+                    if lib:
+                        relax_type = params.get("relax_type") if action == "relax_constraints" else None
+                        rec = recommend_tracks(
+                            conn,
+                            library_id=int(lib["id"]),
+                            mood=params.get("mood"),
+                            activity=params.get("activity"),
+                            artist=None if relax_type == "drop_artist" else params.get("artist"),
+                            language=None if relax_type == "drop_language" else params.get("language"),
+                            include_related_moods=(relax_type == "include_related_moods"),
+                            include_unknown_language=(relax_type == "include_unknown_language"),
+                            limit=params.get("limit") or requested_count or 5,
+                        )
+                        matched_tracks = rec["matches"]
+                        last_results = matched_tracks
+                        result_count = len(matched_tracks)
+                        made_progress = result_count > 0
+                        goal_satisfied = result_count > 0
+                        assistant_message = f"Updated search returned {result_count} track(s)."
+                        step_outcome = assistant_message
+
         elif not meta["is_implemented"]:
             execution_status = "planned_not_implemented"
             step_outcome = f"'{action}' is planned for a future stage and is not available yet."
@@ -975,6 +1270,52 @@ def _build_agent_graph(db_path: Path, provider: LLMProvider):
         proposal_id = str(pending.get("proposal_id") or "")
 
         if user_choice == "approve" and proposal_id:
+            op_type = str(pending.get("operation_type") or "")
+            if op_type in {"update_track_mood", "update_track_language"}:
+                with get_connection(db_path) as conn:
+                    if get_receipt_by_proposal(conn, proposal_id):
+                        return {
+                            "execution_status": "completed",
+                            "goal_satisfied": True,
+                            "pending_approval": None,
+                            "assistant_message": "Classification update was already applied.",
+                        }
+                    tid = str(pending["track_id"])
+                    if op_type == "update_track_mood":
+                        set_human_track_moods(
+                            conn,
+                            tid,
+                            list(pending.get("moods", [])),
+                            list(pending.get("excluded_moods", [])),
+                        )
+                        msg = f"Updated moods for '{pending.get('title')}' to {', '.join(pending.get('moods', []))}."
+                    else:
+                        upsert_track_language(
+                            conn,
+                            track_id=tid,
+                            language=str(pending["language"]),
+                            language_code=str(pending.get("language_code") or "und"),
+                            confidence=1.0,
+                            classification_source="human",
+                            user_override=True,
+                        )
+                        msg = f"Updated language for '{pending.get('title')}' to {pending.get('language')}."
+                    record_execution_receipt(
+                        conn,
+                        proposal_id=proposal_id,
+                        thread_id=gs["thread_id"],
+                        run_id=gs["run_id"],
+                        operation_type=op_type,
+                        destination=tid,
+                        status="completed",
+                    )
+                    return {
+                        "execution_status": "completed",
+                        "goal_satisfied": True,
+                        "pending_approval": None,
+                        "assistant_message": msg,
+                    }
+
             with get_connection(db_path) as conn:
                 existing_receipt = get_receipt_by_proposal(conn, proposal_id)
                 if existing_receipt:
@@ -1481,3 +1822,124 @@ def acknowledge_playback(
         "message": message,
         "current_playback": current_playback,
     }
+
+
+
+def continue_agent_search(
+    *,
+    db_path: Path,
+    thread_id: str,
+    run_id: str,
+    action: str,
+    updated_criteria: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute a typed structured continuation action against a persisted search context."""
+    with get_connection(db_path) as conn:
+        ctx_row = get_agent_search_context(conn, run_id)
+        if not ctx_row:
+            raise ValueError(f"Search context for run '{run_id}' was not found.")
+        if str(ctx_row["thread_id"]) != thread_id:
+            raise ValueError("Thread ID does not match this search context.")
+        if str(ctx_row["status"]) != "active":
+            raise ValueError(f"Continuation for run '{run_id}' is stale or already {ctx_row['status']}.")
+
+        ctx = dict(ctx_row["context"])
+        if action == "cancel_request":
+            update_agent_search_context_status(conn, run_id, "cancelled")
+            return {
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "action": action,
+                "execution_status": "cancelled",
+                "goal_satisfied": False,
+                "tracks": [],
+                "assistant_message": "Search request cancelled.",
+                "clarification_options": [],
+            }
+
+        if action == "accept_available_results":
+            prev_ids = list(ctx.get("previous_results", []))
+            update_agent_search_context_status(conn, run_id, "consumed")
+            return {
+                "thread_id": thread_id,
+                "run_id": run_id,
+                "action": action,
+                "execution_status": "completed",
+                "goal_satisfied": True,
+                "tracks": [],
+                "accepted_track_ids": prev_ids,
+                "assistant_message": f"Accepted {len(prev_ids)} available track(s).",
+                "clarification_options": [],
+            }
+
+        root_path = ctx.get("root_path")
+        if not root_path:
+            raise ValueError("No library root associated with search context.")
+        lib = get_library_by_root(conn, str(Path(root_path).resolve()))
+        if not lib:
+            raise ValueError("Library root is not scanned.")
+
+        mood = ctx.get("mood")
+        activity = ctx.get("activity")
+        artist = ctx.get("artist")
+        language = ctx.get("language")
+        limit = int(ctx.get("requested_count") or 5)
+        include_related = False
+        include_unknown_lang = False
+
+        if action == "relax_constraints":
+            include_related = True
+            include_unknown_lang = True
+        elif action == "include_related_moods":
+            include_related = True
+        elif action == "include_unknown_language":
+            include_unknown_lang = True
+        elif action == "change_search_criteria" and updated_criteria:
+            if "mood" in updated_criteria:
+                mood = updated_criteria["mood"]
+            if "activity" in updated_criteria:
+                activity = updated_criteria["activity"]
+            if "artist" in updated_criteria:
+                artist = updated_criteria["artist"]
+            if "language" in updated_criteria:
+                language = updated_criteria["language"]
+            if "limit" in updated_criteria and updated_criteria["limit"]:
+                limit = int(updated_criteria["limit"])
+
+        rec = recommend_tracks(
+            conn,
+            library_id=int(lib["id"]),
+            mood=mood,
+            activity=activity,
+            artist=artist,
+            language=language,
+            excluded_artists=ctx.get("excluded_artists"),
+            rejected_track_ids=ctx.get("rejected_track_ids"),
+            include_related_moods=include_related,
+            include_unknown_language=include_unknown_lang,
+            limit=limit,
+        )
+        found = rec["matches"]
+        update_agent_search_context_status(conn, run_id, "consumed")
+
+        return {
+            "thread_id": thread_id,
+            "run_id": run_id,
+            "action": action,
+            "execution_status": "completed" if found else "insufficient_results",
+            "goal_satisfied": len(found) > 0,
+            "tracks": found,
+            "preserved_criteria": {
+                "mood": mood,
+                "activity": activity,
+                "artist": artist,
+                "language": language,
+                "limit": limit,
+            },
+            "assistant_message": (
+                f"Found {len(found)} track(s) using {action.replace('_', ' ')}."
+                if found
+                else "Still found 0 matching tracks after adjusting constraints."
+            ),
+            "clarification_options": [],
+        }

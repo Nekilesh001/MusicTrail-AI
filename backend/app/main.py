@@ -18,7 +18,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .agent_runner import acknowledge_playback, resume_agent_run, run_agent_command
+from .agent_runner import (
+    acknowledge_playback,
+    continue_agent_search,
+    resume_agent_run,
+    run_agent_command,
+)
 from .bulk_service import create_and_process_batch, process_bulk_batch
 from .config import Settings, get_settings
 from .discovery_service import DiscoveryError, MusicDiscoveryService
@@ -34,7 +39,8 @@ from .music_intelligence import (
     MOOD_CATEGORIES,
     MusicAnalysisService,
 )
-from .music_intelligence.schemas import TrackClassificationUpdate
+from .music_intelligence.mood_classifier import normalize_language
+from .music_intelligence.schemas import TrackClassificationUpdate, TrackLanguageUpdate
 from .organization_service import (
     apply_organization_proposal,
     build_organization_proposal,
@@ -45,6 +51,7 @@ from .telegram_service import TelegramRemoteService
 from .voice_service import VoiceService
 from .database import (
     add_user_preference,
+    confirm_track_classification,
     create_playlist_proposal,
     delete_bulk_batch_item,
     delete_conversation,
@@ -54,6 +61,7 @@ from .database import (
     get_playlist_proposal,
     get_preferences,
     get_track_classifications,
+    get_track_intelligence_detail,
     get_track_with_library,
     get_tracks_by_ids,
     init_db,
@@ -69,14 +77,17 @@ from .database import (
     record_recommendation_feedback,
     rename_conversation,
     replace_library_tracks,
+    reset_auto_classifications,
     reset_learned_preferences,
     set_human_track_moods,
     set_preference,
+    undo_human_correction,
     update_bulk_batch_item,
     update_playlist_proposal_status,
     upsert_conversation,
     upsert_library,
     upsert_playlist,
+    upsert_track_language,
 )
 from .playlists import (
     InsufficientStorageError,
@@ -153,9 +164,23 @@ class PlaybackAckRequest(BaseModel):
 
 class AnalysisStartRequest(BaseModel):
     root_path: str = Field(..., min_length=1)
-    mode: Literal["all", "new", "track"] = "all"
+    mode: Literal["all", "new", "track", "retry_failed"] = "all"
     track_id: str | None = Field(default=None)
     cloud_enrichment: bool = Field(default=False)
+
+
+class AgentContinueRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=100)
+    run_id: str = Field(..., min_length=1, max_length=100)
+    action: Literal[
+        "relax_constraints",
+        "change_search_criteria",
+        "accept_available_results",
+        "include_related_moods",
+        "include_unknown_language",
+        "cancel_request",
+    ]
+    updated_criteria: dict[str, Any] | None = Field(default=None)
 
 
 class TrackFeedbackRequest(BaseModel):
@@ -847,6 +872,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/telegram/status", dependencies=[Depends(require_auth)])
     def telegram_status() -> dict[str, Any]:
         return telegram_service.get_status()
+
+    @app.post("/api/telegram/poll/start", dependencies=[Depends(require_auth)])
+    def telegram_poll_start(root_path: str | None = Query(default=None)) -> dict[str, Any]:
+        try:
+            return telegram_service.start_polling(root_path=root_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/telegram/poll/stop", dependencies=[Depends(require_auth)])
+    def telegram_poll_stop() -> dict[str, Any]:
+        return telegram_service.stop_polling()
+
+    @app.post("/api/agent/continue", dependencies=[Depends(require_auth)])
+    def agent_continue(payload: AgentContinueRequest) -> dict[str, Any]:
+        try:
+            return continue_agent_search(
+                db_path=cfg.db_path,
+                thread_id=payload.thread_id,
+                run_id=payload.run_id,
+                action=payload.action,
+                updated_criteria=payload.updated_criteria,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/tracks/{track_id}/language", dependencies=[Depends(require_auth)])
+    def update_track_language_endpoint(track_id: str, payload: TrackLanguageUpdate) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            if not get_track_with_library(conn, track_id):
+                raise HTTPException(status_code=404, detail="Track not found.")
+            lang_name, lang_code = normalize_language(payload.language)
+            if lang_name == "Unknown":
+                lang_name = payload.language.strip().title()
+            upsert_track_language(
+                conn,
+                track_id=track_id,
+                language=lang_name,
+                language_code=lang_code,
+                confidence=1.0,
+                classification_source="human",
+                user_override=True,
+            )
+        return {"ok": True, "track_id": track_id, "language": lang_name, "language_code": lang_code}
+
+    @app.get("/api/tracks/{track_id}/intelligence", dependencies=[Depends(require_auth)])
+    def track_intelligence_endpoint(track_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            detail = get_track_intelligence_detail(conn, track_id)
+            if not detail:
+                raise HTTPException(status_code=404, detail="Track not found.")
+        return detail
+
+    @app.post("/api/tracks/{track_id}/confirm", dependencies=[Depends(require_auth)])
+    def track_confirm_endpoint(track_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            if not get_track_with_library(conn, track_id):
+                raise HTTPException(status_code=404, detail="Track not found.")
+            confirm_track_classification(conn, track_id)
+        return {"ok": True, "track_id": track_id}
+
+    @app.post("/api/tracks/{track_id}/undo-correction", dependencies=[Depends(require_auth)])
+    def track_undo_correction_endpoint(track_id: str) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            if not get_track_with_library(conn, track_id):
+                raise HTTPException(status_code=404, detail="Track not found.")
+            restored = undo_human_correction(conn, track_id)
+        return {"ok": restored, "track_id": track_id}
+
+    @app.post("/api/intelligence/reset-auto", dependencies=[Depends(require_auth)])
+    def reset_auto_endpoint(track_id: str | None = Query(default=None)) -> dict[str, Any]:
+        with get_connection(cfg.db_path) as conn:
+            reset_auto_classifications(conn, track_id=track_id)
+        return {"ok": True}
 
     @app.post("/api/library/scan", dependencies=[Depends(require_auth)])
     def scan_library(payload: ScanRequest) -> dict[str, Any]:

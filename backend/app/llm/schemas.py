@@ -35,6 +35,13 @@ ActionName = Literal[
     "get_selection",
     "update_selection",
     "select_ranked_tracks",
+    "get_track_intelligence",
+    "explain_recommendation",
+    "update_track_mood",
+    "update_track_language",
+    "find_similar_local_tracks",
+    "refine_search",
+    "relax_constraints",
     "search_online_music",
     "find_similar_music",
     "organize_library",
@@ -60,6 +67,13 @@ IMPLEMENTED_ACTIONS: frozenset[str] = frozenset(
         "get_selection",
         "update_selection",
         "select_ranked_tracks",
+        "get_track_intelligence",
+        "explain_recommendation",
+        "update_track_mood",
+        "update_track_language",
+        "find_similar_local_tracks",
+        "refine_search",
+        "relax_constraints",
         "request_clarification",
         "unsupported_request",
     }
@@ -77,6 +91,8 @@ FILE_CHANGING_ACTIONS: frozenset[str] = frozenset(
     {
         "create_playlist",
         "organize_library",
+        "update_track_mood",
+        "update_track_language",
     }
 )
 
@@ -309,9 +325,70 @@ class SearchByMoodParams(BaseModel):
         return _strip_non_empty(v)
 
 
+class TrackLookupParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    track_id: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    index: StrictInt | None = Field(default=None, ge=1, le=100)
+    limit: StrictInt | None = Field(default=None, ge=1, le=50)
+
+    @field_validator("title", "track_id")
+    @classmethod
+    def check_lookup_str(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class UpdateTrackMoodParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    track_id: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    index: StrictInt | None = Field(default=None, ge=1, le=100)
+    moods: list[StrictStr] = Field(default_factory=list, max_length=10)
+    excluded_moods: list[StrictStr] = Field(default_factory=list, max_length=10)
+
+    @field_validator("title", "track_id")
+    @classmethod
+    def check_mood_str(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class UpdateTrackLanguageParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    track_id: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    index: StrictInt | None = Field(default=None, ge=1, le=100)
+    language: StrictStr = Field(..., min_length=1, max_length=60)
+
+    @field_validator("title", "track_id", "language")
+    @classmethod
+    def check_lang_str(cls, v: str | None) -> str | None:
+        return _strip_non_empty(v)
+
+
+class RelaxConstraintsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    relax_type: Literal[
+        "include_related_moods",
+        "include_unknown_language",
+        "drop_artist",
+        "drop_language",
+    ] = "include_related_moods"
+
+
 ACTION_PARAM_MODELS: dict[str, type[BaseModel]] = {
     "search_local_tracks": SearchLocalTracksParams,
     "search_by_mood": SearchByMoodParams,
+    "get_track_intelligence": TrackLookupParams,
+    "explain_recommendation": TrackLookupParams,
+    "update_track_mood": UpdateTrackMoodParams,
+    "update_track_language": UpdateTrackLanguageParams,
+    "find_similar_local_tracks": TrackLookupParams,
+    "refine_search": SearchByMoodParams,
+    "relax_constraints": RelaxConstraintsParams,
     "list_playlists": ListPlaylistsParams,
     "create_playlist": CreatePlaylistParams,
     "play_track": PlayTrackParams,

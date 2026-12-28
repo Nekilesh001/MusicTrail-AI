@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,9 @@ class TelegramRemoteService:
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
+        self._stop_event = threading.Event()
+        self._poll_thread: threading.Thread | None = None
+        self._offset = 0
 
     def get_status(self) -> dict[str, Any]:
         token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -42,7 +46,59 @@ class TelegramRemoteService:
             "configured": bool(token and allowed),
             "token_configured": bool(token),
             "allowed_user_count": len(allowed),
+            "polling": self._poll_thread is not None and self._poll_thread.is_alive(),
         }
+
+    def poll_once(self, *, root_path: str | None = None) -> int:
+        """Fetch incoming Telegram updates via Bot API getUpdates and process authorized ones."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        if not token:
+            return 0
+        processed = 0
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                f"https://api.telegram.org/bot{token}/getUpdates",
+                params={"offset": self._offset, "timeout": 5},
+            )
+            if resp.status_code != 200:
+                return 0
+            data = resp.json()
+        for upd in data.get("result", []):
+            if not isinstance(upd, dict):
+                continue
+            upd_id = int(upd.get("update_id", 0))
+            if upd_id >= self._offset:
+                self._offset = upd_id + 1
+            res = self.handle_update(upd, root_path=root_path)
+            if res.get("chat_id") and res.get("reply"):
+                self.send_notification(chat_id=int(res["chat_id"]), text=str(res["reply"]))
+            processed += 1
+        return processed
+
+    def start_polling(self, *, root_path: str | None = None) -> dict[str, Any]:
+        if not self.get_status()["configured"]:
+            raise ValueError("Telegram bot token or allowed user IDs are not configured.")
+        if self._poll_thread and self._poll_thread.is_alive():
+            return self.get_status()
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    self.poll_once(root_path=root_path)
+                except Exception:
+                    pass
+                self._stop_event.wait(2.0)
+
+        self._poll_thread = threading.Thread(target=_loop, daemon=True)
+        self._poll_thread.start()
+        return self.get_status()
+
+    def stop_polling(self) -> dict[str, Any]:
+        self._stop_event.set()
+        if self._poll_thread:
+            self._poll_thread.join(timeout=2.0)
+        return self.get_status()
 
     def handle_update(
         self,
